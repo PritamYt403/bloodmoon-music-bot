@@ -267,7 +267,7 @@ class CommandRegistrationTests(unittest.TestCase):
             database_path = Path(temp_dir) / "licenses.sqlite3"
             with patch("bot.DATABASE_PATH", str(database_path)):
                 client = bot.create_bot(["BM-TEST-KEY"])
-                for name in ("play", "queue", "nowplaying", "pause", "resume", "skip", "previous", "stop"):
+                for name in ("help", "play", "queue", "nowplaying", "pause", "resume", "skip", "previous", "stop"):
                     command = client.tree.get_command(name)
                     self.assertIsNotNone(command, f"Missing /{name}")
                     self.assertIsNone(
