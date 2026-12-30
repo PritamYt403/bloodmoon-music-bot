@@ -60,6 +60,9 @@ if [[ "$SOURCE_DIR" != "$APP_DIR" ]]; then
   rsync -a --delete \
     --exclude='.git/' \
     --exclude='.venv/' \
+    --include='.env.example' \
+    --exclude='.env' \
+    --exclude='.env.*' \
     "$SOURCE_DIR/" "$APP_DIR/"
 fi
 chown -R root:root "$APP_DIR"
@@ -110,6 +113,10 @@ chmod 0640 "$ENV_FILE"
 echo "[6/7] Locking application files and installing systemd service..."
 chown -R root:root "$APP_DIR"
 chmod -R u=rwX,go=rX "$APP_DIR"
+# Keep any legacy local environment files private; the service reads only
+# /etc/bloodmoon-music/bot.env.
+find "$APP_DIR" -maxdepth 1 -type f -name '.env*' ! -name '.env.example' \
+  -exec chown root:root {} \; -exec chmod 0600 {} \;
 install -o root -g root -m 0644 \
   "$APP_DIR/deploy/bloodmoon-music.service" \
   "/etc/systemd/system/$SERVICE_NAME.service"
