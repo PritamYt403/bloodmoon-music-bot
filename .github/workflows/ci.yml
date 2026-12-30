@@ -44,3 +44,6 @@ jobs:
 
       - name: Verify FFmpeg
         run: ffmpeg -version
+
+      - name: Verify FFmpeg Opus encoder
+        run: ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libopus
