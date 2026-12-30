@@ -11,7 +11,7 @@ A licensed Discord music bot with voice-channel selection, song search, per-serv
 - Every member's selected track joins one shared queue for that server.
 - Automatically starts the next queued track after the current song finishes.
 - Skips unavailable tracks and continues with the next playable queue item.
-- Member commands: `/play`, `/queue`, `/nowplaying`, `/pause`, `/resume`, `/skip`, `/previous`, and `/stop`.
+- Member commands: `/help`, `/play`, `/queue`, `/nowplaying`, `/pause`, `/resume`, `/skip`, `/previous`, and `/stop`.
 - Administrator-only setup commands: `/connect` and `/license activate`.
 - All commands remain visible in the Discord slash-command picker; setup commands reject non-administrators when invoked.
 - One administrator activates the configured bot license once; all server members can then use music features.
@@ -93,6 +93,7 @@ The application client ID and client secret are not required by this bot. Keep t
 
 | Command | Who can use it | Purpose |
 | --- | --- | --- |
+| `/help` | All members | Display all commands and permissions. |
 | `/play song_or_url` | All members | Search YouTube or add a public video URL to the shared queue. |
 | `/queue` | All members | Show the current song and upcoming queue. |
 | `/nowplaying` | All members | Show the current song. |
