@@ -1,3 +1,4 @@
+import shlex
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -66,6 +67,28 @@ class StreamResolutionTests(unittest.TestCase):
         _, headers = bot.resolve_stream_url("https://www.youtube.com/watch?v=test")
 
         self.assertEqual(headers, {"User-Agent": "SafeAgent"})
+
+
+    def test_ffmpeg_options_include_quoted_http_headers(self):
+        options = bot.build_ffmpeg_before_options(
+            {
+                "User-Agent": "Test Agent/1.0",
+                "Referer": "https://www.youtube.com/",
+            }
+        )
+        arguments = shlex.split(options)
+
+        self.assertIn("-headers", arguments)
+        header_argument = arguments[arguments.index("-headers") + 1]
+        self.assertEqual(
+            header_argument,
+            "User-Agent: Test Agent/1.0\r\n"
+            "Referer: https://www.youtube.com/\r\n",
+        )
+
+    def test_ffmpeg_options_work_without_headers(self):
+        options = bot.build_ffmpeg_before_options({})
+        self.assertNotIn("-headers", shlex.split(options))
 
     @patch("bot.yt_dlp.YoutubeDL")
     def test_missing_playable_url_raises(self, youtube_dl_class):
