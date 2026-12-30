@@ -752,8 +752,20 @@ class TrackSearchView(discord.ui.View):
             await interaction.followup.send(str(exc), ephemeral=True)
             return
 
-        is_playing = self.player.current == track
-        position = 0 if is_playing else list(self.player.queue).index(track) + 1
+        is_playing = self.player.current is track
+        queued_tracks = list(self.player.queue)
+        position = next(
+            (index for index, queued in enumerate(queued_tracks, start=1) if queued is track),
+            None,
+        )
+        if not is_playing and position is None:
+            await interaction.followup.send(
+                self.player.last_error
+                or "YouTube could not start that video. Try another search result.",
+                ephemeral=True,
+            )
+            return
+
         await interaction.followup.send(
             embed=make_track_embed(track, is_playing),
             view=MusicControls(self.bot),
@@ -925,8 +937,20 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
             except ValueError as exc:
                 await interaction.followup.send(str(exc), ephemeral=True)
                 return
-            is_playing = player.current == track
-            position = 0 if is_playing else list(player.queue).index(track) + 1
+            is_playing = player.current is track
+            queued_tracks = list(player.queue)
+            position = next(
+                (index for index, queued in enumerate(queued_tracks, start=1) if queued is track),
+                None,
+            )
+            if not is_playing and position is None:
+                await interaction.followup.send(
+                    player.last_error
+                    or "YouTube could not start that video. Try another public YouTube link.",
+                    ephemeral=True,
+                )
+                return
+
             await interaction.followup.send(
                 embed=make_track_embed(track, is_playing),
                 view=MusicControls(client),
