@@ -1,5 +1,7 @@
 import shlex
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import bot
@@ -119,6 +121,25 @@ class SearchTests(unittest.TestCase):
 
         self.assertEqual([track.title for track in tracks], ["YouTube Song"])
         youtube_dl.extract_info.assert_called_once_with("ytsearch5:test song", download=False)
+
+
+
+class CommandRegistrationTests(unittest.TestCase):
+    def test_license_key_is_not_a_slash_command_argument(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "licenses.sqlite3"
+            with patch("bot.DATABASE_PATH", str(database_path)):
+                client = bot.create_bot(["BM-TEST-KEY"])
+                license_group = client.tree.get_command("license")
+
+                self.assertIsNotNone(license_group)
+                activate_command = license_group.get_command("activate")
+                self.assertIsNotNone(activate_command)
+                self.assertEqual(
+                    activate_command.parameters,
+                    [],
+                    "License keys must be entered through the private modal, not command options.",
+                )
 
 
 if __name__ == "__main__":
