@@ -1,3 +1,5 @@
+import hashlib
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,6 +67,32 @@ class CoreTests(unittest.TestCase):
             self.assertFalse(store.is_licensed(456))
             with self.assertRaises(LicenseError):
                 store.activate("BM-SERVER-KEY", 999, 789)
+
+    def test_legacy_license_database_migrates_and_can_be_bound_to_server(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "licenses.sqlite3"
+            with sqlite3.connect(database_path) as connection:
+                connection.execute(
+                    """
+                    CREATE TABLE activated_licenses (
+                        key_hash TEXT PRIMARY KEY,
+                        discord_user_id TEXT NOT NULL UNIQUE,
+                        activated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                connection.execute(
+                    "INSERT INTO activated_licenses (key_hash, discord_user_id) VALUES (?, ?)",
+                    (
+                        hashlib.sha256(b"BM-OLD-KEY").hexdigest(),
+                        "123",
+                    ),
+                )
+
+            store = LicenseStore(str(database_path), ["BM-OLD-KEY"])
+            self.assertFalse(store.has_active_license(456))
+            self.assertEqual(store.activate("BM-OLD-KEY", 123, 456), "activated")
+            self.assertTrue(store.has_active_license(456))
 
     def test_failed_license_attempts_lock_for_one_hour(self):
         with tempfile.TemporaryDirectory() as temp_dir:
