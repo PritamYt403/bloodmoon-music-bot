@@ -95,51 +95,9 @@ def search_tracks(
             info = ydl.extract_info(validate_media_url(query), download=False)
             return _tracks_from_search_info(info, requester_id, requester_name)
 
-        # Keep YouTube results first, but also include public SoundCloud
-        # alternatives. A YouTube search can succeed while its media stream is
-        # unavailable to this server, so a second provider gives the user a
-        # selectable alternative without bypassing provider restrictions.
-        youtube_error: yt_dlp.utils.DownloadError | None = None
-        soundcloud_error: yt_dlp.utils.DownloadError | None = None
-        youtube_tracks: list[Track] = []
-        soundcloud_tracks: list[Track] = []
-
-        try:
-            info = ydl.extract_info(f"ytsearch3:{query}", download=False)
-            youtube_tracks = _tracks_from_search_info(
-                info, requester_id, requester_name
-            )
-        except yt_dlp.utils.DownloadError as exc:
-            youtube_error = exc
-            logging.warning("YouTube search unavailable: %s", str(exc)[:200])
-
-        try:
-            info = ydl.extract_info(f"scsearch3:{query}", download=False)
-            soundcloud_tracks = _tracks_from_search_info(
-                info, requester_id, requester_name
-            )
-        except yt_dlp.utils.DownloadError as exc:
-            soundcloud_error = exc
-            logging.warning("SoundCloud search unavailable: %s", str(exc)[:200])
-
-        combined: list[Track] = []
-        seen_urls: set[str] = set()
-        for track in youtube_tracks + soundcloud_tracks:
-            if track.webpage_url not in seen_urls:
-                seen_urls.add(track.webpage_url)
-                combined.append(track)
-            if len(combined) >= 5:
-                break
-
-        if combined:
-            return combined
-        if youtube_error and soundcloud_error:
-            raise yt_dlp.utils.DownloadError(
-                "YouTube and SoundCloud search are both unavailable right now. "
-                "Try again later or use a public supported music link."
-            ) from soundcloud_error
-
-    return []
+        # YouTube-only search. Do not silently switch providers.
+        info = ydl.extract_info(f"ytsearch5:{query}", download=False)
+        return _tracks_from_search_info(info, requester_id, requester_name)
 
 
 def resolve_stream_url(webpage_url: str) -> tuple[str, dict[str, str]]:
@@ -763,8 +721,8 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
             ephemeral=True,
         )
 
-    @client.tree.command(name="play", description="Search for a song or play a supported music link.")
-    @app_commands.describe(query="Song name or a YouTube / SoundCloud link")
+    @client.tree.command(name="play", description="Search for a song or play a public YouTube link.")
+    @app_commands.describe(query="Song name or a YouTube link")
     @app_commands.guild_only()
     async def play(interaction: discord.Interaction, query: str) -> None:
         if not client.has_license(interaction.user.id):
