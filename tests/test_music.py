@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, patch
 
 import bot
 
@@ -7,9 +7,9 @@ import bot
 class StreamResolutionTests(unittest.TestCase):
     @patch("bot.yt_dlp.YoutubeDL")
     def test_resolve_stream_url_returns_extractor_headers(self, youtube_dl_class):
-        youtube_dl = Mock()
-        youtube_dl.__enter__ = Mock(return_value=youtube_dl)
-        youtube_dl.__exit__ = Mock(return_value=False)
+        youtube_dl = MagicMock()
+        youtube_dl.__enter__ = MagicMock(return_value=youtube_dl)
+        youtube_dl.__exit__ = MagicMock(return_value=False)
         youtube_dl.extract_info.return_value = {
             "url": "https://media.example/audio",
             "http_headers": {
@@ -28,9 +28,9 @@ class StreamResolutionTests(unittest.TestCase):
 
     @patch("bot.yt_dlp.YoutubeDL")
     def test_format_headers_override_general_headers(self, youtube_dl_class):
-        youtube_dl = Mock()
-        youtube_dl.__enter__ = Mock(return_value=youtube_dl)
-        youtube_dl.__exit__ = Mock(return_value=False)
+        youtube_dl = MagicMock()
+        youtube_dl.__enter__ = MagicMock(return_value=youtube_dl)
+        youtube_dl.__exit__ = MagicMock(return_value=False)
         youtube_dl.extract_info.return_value = {
             "url": "https://media.example/audio",
             "http_headers": {"User-Agent": "GeneralAgent"},
@@ -49,9 +49,9 @@ class StreamResolutionTests(unittest.TestCase):
 
     @patch("bot.yt_dlp.YoutubeDL")
     def test_header_newlines_are_rejected(self, youtube_dl_class):
-        youtube_dl = Mock()
-        youtube_dl.__enter__ = Mock(return_value=youtube_dl)
-        youtube_dl.__exit__ = Mock(return_value=False)
+        youtube_dl = MagicMock()
+        youtube_dl.__enter__ = MagicMock(return_value=youtube_dl)
+        youtube_dl.__exit__ = MagicMock(return_value=False)
         youtube_dl.extract_info.return_value = {
             "url": "https://media.example/audio",
             "http_headers": {
@@ -69,9 +69,9 @@ class StreamResolutionTests(unittest.TestCase):
 
     @patch("bot.yt_dlp.YoutubeDL")
     def test_missing_playable_url_raises(self, youtube_dl_class):
-        youtube_dl = Mock()
-        youtube_dl.__enter__ = Mock(return_value=youtube_dl)
-        youtube_dl.__exit__ = Mock(return_value=False)
+        youtube_dl = MagicMock()
+        youtube_dl.__enter__ = MagicMock(return_value=youtube_dl)
+        youtube_dl.__exit__ = MagicMock(return_value=False)
         youtube_dl.extract_info.return_value = {"formats": []}
         youtube_dl_class.return_value = youtube_dl
 
