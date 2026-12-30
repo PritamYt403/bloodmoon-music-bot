@@ -153,6 +153,20 @@ def resolve_stream_url(webpage_url: str) -> tuple[str, dict[str, str]]:
     return str(stream_url), safe_headers
 
 
+def build_ffmpeg_before_options(http_headers: dict[str, str]) -> str:
+    header_block = "".join(
+        f"{name}: {value}\r\n"
+        for name, value in http_headers.items()
+    )
+    options = (
+        "-nostdin -reconnect 1 -reconnect_streamed 1 "
+        "-reconnect_delay_max 5"
+    )
+    if header_block:
+        options += f" -headers {shlex.quote(header_block)}"
+    return options
+
+
 class MusicPlayer:
     def __init__(self, bot: "BloodMoonBot", guild_id: int):
         self.bot = bot
@@ -196,21 +210,10 @@ class MusicPlayer:
                     stream_url, http_headers = await asyncio.to_thread(
                         resolve_stream_url, track.webpage_url
                     )
-                    header_block = "".join(
-                        f"{name}: {value}\r\n"
-                        for name, value in http_headers.items()
-                    )
-                    before_options = (
-                        "-nostdin -reconnect 1 -reconnect_streamed 1 "
-                        "-reconnect_delay_max 5"
-                    )
-                    if header_block:
-                        before_options += f" -headers {shlex.quote(header_block)}"
-
                     source = discord.FFmpegPCMAudio(
                         stream_url,
                         executable=FFMPEG_PATH,
-                        before_options=before_options,
+                        before_options=build_ffmpeg_before_options(http_headers),
                         options="-vn",
                     )
                     self.last_error = None
