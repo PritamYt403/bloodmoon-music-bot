@@ -22,7 +22,7 @@ fi
 echo "[1/7] Installing system packages..."
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
-  ffmpeg git python3 python3-venv python3-pip rsync
+  ca-certificates curl ffmpeg git python3 python3-venv python3-pip rsync
 
 if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q 'libopus'; then
   echo "The installed FFmpeg build does not provide the required libopus encoder."
@@ -33,6 +33,16 @@ if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) e
   echo "Python 3.12 or newer is required. Use Ubuntu 24.04+ or Debian 13+."
   exit 1
 fi
+
+echo "Installing Deno for YouTube JavaScript challenge support..."
+if ! command -v deno >/dev/null 2>&1; then
+  curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh
+fi
+if ! command -v deno >/dev/null 2>&1; then
+  echo "Deno installation failed; YouTube extraction requires a supported JavaScript runtime."
+  exit 1
+fi
+deno --version | head -n 1
 
 echo "[2/7] Creating service account and directories..."
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
