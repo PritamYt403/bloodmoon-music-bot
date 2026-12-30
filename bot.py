@@ -95,35 +95,49 @@ def search_tracks(
             info = ydl.extract_info(validate_media_url(query), download=False)
             return _tracks_from_search_info(info, requester_id, requester_name)
 
-        # Try YouTube first. If it refuses the search or returns no results,
-        # try SoundCloud's public search instead. This does not bypass provider
-        # access controls; it simply searches a separate supported provider.
+        # Keep YouTube results first, but also include public SoundCloud
+        # alternatives. A YouTube search can succeed while its media stream is
+        # unavailable to this server, so a second provider gives the user a
+        # selectable alternative without bypassing provider restrictions.
         youtube_error: yt_dlp.utils.DownloadError | None = None
-        try:
-            info = ydl.extract_info(f"ytsearch5:{query}", download=False)
-            tracks = _tracks_from_search_info(info, requester_id, requester_name)
-            if tracks:
-                return tracks
-        except yt_dlp.utils.DownloadError as exc:
-            youtube_error = exc
+        soundcloud_error: yt_dlp.utils.DownloadError | None = None
+        youtube_tracks: list[Track] = []
+        soundcloud_tracks: list[Track] = []
 
         try:
-            info = ydl.extract_info(f"scsearch5:{query}", download=False)
-            tracks = _tracks_from_search_info(info, requester_id, requester_name)
-            if tracks:
-                return tracks
-        except yt_dlp.utils.DownloadError as soundcloud_error:
-            if youtube_error:
-                logging.warning(
-                    "YouTube search was unavailable (%s); SoundCloud search also failed (%s).",
-                    str(youtube_error)[:200],
-                    str(soundcloud_error)[:200],
-                )
-                raise yt_dlp.utils.DownloadError(
-                    "YouTube search is currently unavailable and SoundCloud search also failed. "
-                    "Try again later or provide a public SoundCloud link."
-                ) from soundcloud_error
-            raise
+            info = ydl.extract_info(f"ytsearch3:{query}", download=False)
+            youtube_tracks = _tracks_from_search_info(
+                info, requester_id, requester_name
+            )
+        except yt_dlp.utils.DownloadError as exc:
+            youtube_error = exc
+            logging.warning("YouTube search unavailable: %s", str(exc)[:200])
+
+        try:
+            info = ydl.extract_info(f"scsearch3:{query}", download=False)
+            soundcloud_tracks = _tracks_from_search_info(
+                info, requester_id, requester_name
+            )
+        except yt_dlp.utils.DownloadError as exc:
+            soundcloud_error = exc
+            logging.warning("SoundCloud search unavailable: %s", str(exc)[:200])
+
+        combined: list[Track] = []
+        seen_urls: set[str] = set()
+        for track in youtube_tracks + soundcloud_tracks:
+            if track.webpage_url not in seen_urls:
+                seen_urls.add(track.webpage_url)
+                combined.append(track)
+            if len(combined) >= 5:
+                break
+
+        if combined:
+            return combined
+        if youtube_error and soundcloud_error:
+            raise yt_dlp.utils.DownloadError(
+                "YouTube and SoundCloud search are both unavailable right now. "
+                "Try again later or use a public supported music link."
+            ) from soundcloud_error
 
     return []
 
