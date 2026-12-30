@@ -1,79 +1,116 @@
-# BloodMoon Music VIP Bot
+# 🌙 BloodMoon Music VIP Bot
 
-A Discord music bot with private license activation, voice-channel selection, song search, a per-server queue, and four playback controls.
+A licensed Discord music bot with voice-channel selection, song search, per-server queues, playback controls, and persistent SQLite license activation.
 
 **Made by PritamGaming**
 
 ## Features
 
-- /license activate - bind a private license key to one Discord account.
-- /connect - open a voice-channel selector and connect to the chosen channel.
-- /play - search by song name or play a supported YouTube / YouTube Music / SoundCloud HTTPS link.
-- Search results appear in a selector so the requester can choose the right track.
-- Each server has its own playback queue and listening history.
-- Exactly four playback buttons: Stop, Next, Previous, and Start (resume).
-- The bot disconnects from voice channels during a normal process shutdown.
-- SQLite stores license hashes, not the original license keys.
+- `/connect` — choose a voice channel and connect.
+- `/play` — search for a song or provide a supported YouTube / YouTube Music / SoundCloud HTTPS link.
+- Search results appear in a selector so the requester can choose the correct track.
+- Separate playback queue and listening history for each Discord server.
+- Playback controls: Stop, Next, Previous, and Start (resume).
+- Private license activation with `/license activate`.
+- SQLite stores SHA-256 license hashes, not the original license keys.
+- FFmpeg receives the HTTP headers supplied by yt-dlp for the extracted stream.
+- systemd service and installer for Ubuntu / Debian VPS hosting.
 
 ## Requirements
 
+- Ubuntu 22.04 / 24.04 or a recent Debian release.
 - Python 3.12 or newer.
-- FFmpeg installed on the machine that runs the bot.
-- A Discord application and bot token.
-- A private license key configured in the environment.
+- FFmpeg (installed automatically by the VPS installer).
+- A Discord application with a bot user and a private license key.
 
-## Configuration
+## Install on a fresh VPS
 
-Copy .env.example to .env for local development, then set:
+Run these commands as `root` (or prefix them with `sudo`):
 
-- DISCORD_TOKEN: the bot token from the Discord Developer Portal.
-- LICENSE_KEYS: one or more private keys separated by commas.
-- DATABASE_PATH: optional SQLite database path. Defaults to data/licenses.sqlite3.
-- FFMPEG_PATH: optional FFmpeg executable path. Defaults to ffmpeg.
+```bash
+apt-get update
+apt-get install -y git
+git clone https://github.com/PritamYt403/bloodmoon-music-bot.git /opt/bloodmoon-music-bot
+cd /opt/bloodmoon-music-bot
+bash install.sh
+```
 
-Do not commit .env, a real bot token, or real license keys. Keep them in your hosting provider's secret/environment-variable settings.
+The installer will:
 
-Generate a strong license key locally with:
+1. Install Python, FFmpeg, and required system packages.
+2. Create a restricted `bloodmoon` Linux service account.
+3. Create a Python virtual environment and install the pinned requirements.
+4. Ask privately for the Discord bot token and license key(s).
+5. Store credentials in `/etc/bloodmoon-music/bot.env` with restricted permissions.
+6. Keep the SQLite database in `/var/lib/bloodmoon-music/licenses.sqlite3`.
+7. Install and enable the `bloodmoon-music.service` systemd unit.
 
-    python -c "import secrets; print('BM-' + secrets.token_urlsafe(18))"
+The token and license input are hidden while typing. Do not paste secrets into GitHub files, chat messages, or screenshots.
 
-Put the generated value in LICENSE_KEYS on the machine that hosts the bot. The first Discord account to activate a key owns it; that key cannot be activated by another account. A Discord account can activate only one key in this database.
+## Service management
 
-## Install and run
+```bash
+systemctl status bloodmoon-music
+systemctl restart bloodmoon-music
+systemctl stop bloodmoon-music
+journalctl -u bloodmoon-music -f
+```
 
-On Ubuntu / Debian, install FFmpeg and the Python dependencies:
+To update after a new GitHub commit:
 
-    sudo apt update
-    sudo apt install -y ffmpeg python3 python3-venv
-    python3 -m venv .venv
-    source .venv/bin/activate
-    python -m pip install --upgrade pip
-    python -m pip install -r requirements.txt
-    python bot.py
+```bash
+cd /opt/bloodmoon-music-bot
+git pull
+bash install.sh
+```
 
-Set DISCORD_TOKEN and LICENSE_KEYS in the process environment before starting the bot. A local .env file is not loaded automatically; export the variables or use your hosting provider's environment settings.
+The installer keeps the existing private environment file and SQLite database. To change the token or configured license keys:
+
+```bash
+nano /etc/bloodmoon-music/bot.env
+systemctl restart bloodmoon-music
+```
+
+Back up `/var/lib/bloodmoon-music/licenses.sqlite3` securely. It contains activated-license ownership records.
 
 ## Discord setup
 
-Invite the bot with the bot and applications.commands scopes. Grant the permissions it needs to view channels, send messages, embed links, connect to voice, and speak. Make sure it can connect and speak in the voice channels you want it to use.
+1. Create the application and bot in the Discord Developer Portal.
+2. Invite it with the `bot` and `applications.commands` scopes.
+3. Give it View Channel, Send Messages, Embed Links, Connect, and Speak permissions in the intended server/voice channels.
+4. Activate a configured license using `/license activate key`.
+5. Run `/connect`, select a voice channel, then use `/play song name`.
 
-Global slash commands can take a short while to appear after the first sync.
+The application client ID and client secret are not required by this bot. Keep the bot token private.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| /license activate key | Activate a license on the current Discord account. |
-| /connect | Choose a voice channel for the bot. |
-| /play query | Search for a song or play a supported link. |
+| `/license activate key` | Activate a private license on the current Discord account. |
+| `/connect` | Choose a voice channel for the bot. |
+| `/play query` | Search for a song or play a supported link. |
 
-## GitHub Actions
+## Playback notes
 
-The workflow in .github/workflows/ci.yml installs dependencies, compiles the Python files, runs the unit tests, and verifies FFmpeg. It is a test workflow only. GitHub Actions is not used as a 24/7 music-bot host.
+The bot re-extracts a fresh media URL immediately before playback and passes yt-dlp's HTTP headers to FFmpeg. This addresses the common case where FFmpeg receives a signed media URL without the headers expected by the source.
 
-## Notes
+Audio providers can still change their delivery systems, block particular tracks, or restrict access. A successful Discord voice connection does not guarantee that every external track is playable. If a provider rejects a track, try another search result or a different supported source. The bot does not bypass provider access controls.
 
-- The SQLite database file must persist between restarts; otherwise license activations will be lost.
-- Back up the database file securely.
-- YouTube and SoundCloud availability can change. Some tracks may be unavailable or blocked by the source provider.
-- Use content you have permission to play and follow the relevant platform terms.
+## Development and tests
+
+Install dependencies and run the unit tests:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m compileall -q bot.py core.py tests
+python -m unittest discover -s tests -v
+```
+
+GitHub Actions runs compilation, unit tests, and an FFmpeg availability check on pushes and pull requests to `main`.
+
+---
+
+**Made by PritamGaming**
