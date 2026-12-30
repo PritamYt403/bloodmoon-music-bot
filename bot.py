@@ -646,22 +646,29 @@ class VoiceChannelPicker(discord.ui.View):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             voice = guild.voice_client
+            already_connected = bool(
+                voice
+                and voice.is_connected()
+                and voice.channel
+                and voice.channel.id == channel.id
+            )
             if voice and voice.is_connected():
-                if voice.channel and voice.channel.id == channel.id:
-                    await interaction.followup.send(
-                        f"Already connected to **{channel.name}**.", ephemeral=True
-                    )
-                    return
-                await voice.move_to(channel)
-                # Self-deaf does not mute outgoing audio; ensure self-mute is false.
+                if not already_connected:
+                    await voice.move_to(channel)
+                # Explicitly clear self-mute on every connect/move attempt.
+                # Self-deaf only stops incoming audio; music output still works.
                 await guild.change_voice_state(
                     channel=channel, self_mute=False, self_deaf=True
                 )
             else:
                 await channel.connect(self_deaf=True, self_mute=False)
-            await interaction.followup.send(
-                f"Connected to **{channel.name}**.", ephemeral=True
+
+            message = (
+                f"Already connected to **{channel.name}**."
+                if already_connected
+                else f"Connected to **{channel.name}**."
             )
+            await interaction.followup.send(message, ephemeral=True)
         except discord.Forbidden:
             await interaction.followup.send(
                 "Discord denied the voice connection. Check Connect and Speak permissions.",
