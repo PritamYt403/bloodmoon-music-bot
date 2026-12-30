@@ -24,6 +24,11 @@ apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
   ffmpeg git python3 python3-venv python3-pip rsync
 
+if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)'; then
+  echo "Python 3.12 or newer is required. Use Ubuntu 24.04+ or Debian 13+."
+  exit 1
+fi
+
 echo "[2/7] Creating service account and directories..."
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
   useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
