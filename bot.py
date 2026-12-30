@@ -215,9 +215,11 @@ class MusicPlayer:
                     stream_url, http_headers = await asyncio.to_thread(
                         resolve_stream_url, track.webpage_url
                     )
-                    source = discord.FFmpegPCMAudio(
+                    source = discord.FFmpegOpusAudio(
                         stream_url,
                         executable=FFMPEG_PATH,
+                        bitrate=128,
+                        application="audio",
                         before_options=build_ffmpeg_before_options(http_headers),
                         options="-vn",
                     )
