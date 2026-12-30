@@ -59,6 +59,7 @@ class LicenseStore:
 
     ATTEMPT_WINDOW_SECONDS = 600
     MAX_FAILED_ATTEMPTS = 5
+    MAX_SERVER_FAILED_ATTEMPTS = 20
     LOCKOUT_SECONDS = 3600
 
     def __init__(self, database_path: str, allowed_keys: list[str] | tuple[str, ...]):
@@ -163,11 +164,13 @@ class LicenseStore:
         window_started: int,
         attempts: int,
         now: int,
+        max_attempts: int | None = None,
     ) -> None:
         attempts += 1
+        threshold = max_attempts or self.MAX_FAILED_ATTEMPTS
         blocked_until = (
             now + self.LOCKOUT_SECONDS
-            if attempts >= self.MAX_FAILED_ATTEMPTS
+            if attempts >= threshold
             else 0
         )
         connection.execute(
@@ -206,6 +209,9 @@ class LicenseStore:
             window_started, attempts = self._check_rate_limit(
                 connection, server_id, user_id, now
             )
+            server_window_started, server_attempts = self._check_rate_limit(
+                connection, server_id, "__SERVER__", now
+            )
 
             if not allowed:
                 self._record_failed_attempt(
@@ -216,10 +222,24 @@ class LicenseStore:
                     attempts,
                     now,
                 )
+                self._record_failed_attempt(
+                    connection,
+                    server_id,
+                    "__SERVER__",
+                    server_window_started,
+                    server_attempts,
+                    now,
+                    max_attempts=self.MAX_SERVER_FAILED_ATTEMPTS,
+                )
                 connection.commit()
                 if attempts + 1 >= self.MAX_FAILED_ATTEMPTS:
                     raise LicenseError(
-                        "Too many incorrect keys. Activation is locked for one hour."
+                        "Too many incorrect keys. This administrator is locked out for one hour."
+                    )
+                if server_attempts + 1 >= self.MAX_SERVER_FAILED_ATTEMPTS:
+                    raise LicenseError(
+                        "Too many incorrect keys have been entered for this server. "
+                        "License activation is locked for one hour."
                     )
                 raise LicenseError("That license key is not valid.")
 
@@ -257,7 +277,7 @@ class LicenseStore:
                     connection.execute(
                         """
                         DELETE FROM license_activation_attempts
-                        WHERE guild_id = ? AND discord_user_id = ?
+                        WHERE guild_id = ? AND discord_user_id IN (?, '__SERVER__')
                         """,
                         (server_id, user_id),
                     )
@@ -267,7 +287,7 @@ class LicenseStore:
                     connection.execute(
                         """
                         DELETE FROM license_activation_attempts
-                        WHERE guild_id = ? AND discord_user_id = ?
+                        WHERE guild_id = ? AND discord_user_id IN (?, '__SERVER__')
                         """,
                         (server_id, user_id),
                     )
@@ -312,7 +332,7 @@ class LicenseStore:
             connection.execute(
                 """
                 DELETE FROM license_activation_attempts
-                WHERE guild_id = ? AND discord_user_id = ?
+                WHERE guild_id = ? AND discord_user_id IN (?, '__SERVER__')
                 """,
                 (server_id, user_id),
             )
