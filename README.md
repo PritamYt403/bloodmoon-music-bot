@@ -11,8 +11,8 @@ A Discord music bot with YouTube search, member-selected results, one shared que
 - All member requests join the same queue for that Discord server.
 - When a song finishes, the next queued song starts automatically.
 - If a selected video cannot play, it is reported and later queue items are not blocked.
-- Queue capacity: 50 total tracks, with at most five tracks per member including the currently playing track.
-- `/play` rate limit: three searches per member every ten seconds.
+- Queue capacity: 50 waiting tracks per server, with at most five tracks per member including the currently playing track.
+- `/play` rate limit: three requests per member every ten seconds.
 - Member commands: `/help`, `/play`, `/queue`, `/nowplaying`, `/pause`, `/resume`, `/skip`, `/previous`, and `/stop`.
 - Administrator setup commands: `/license activate` and `/connect`. They remain visible in the slash-command picker but reject non-administrators when invoked.
 - One license key is bound to one Discord server and one activating administrator.
@@ -106,7 +106,7 @@ Look for the log line `Auto-connected to voice channel`. If it fails, the log id
 | `/license activate` | Server Administrators | Activate the private license for this server. |
 | `/connect` | Server Administrators | Manually choose a voice channel. |
 
-All commands are globally synced and visible in the Discord slash-command picker. Authorization is checked again by the bot when a command is executed; command visibility is not used as a security boundary.
+All commands are globally synced and visible in the Discord slash-command picker. Authorization is checked again by the bot when a command is executed; command visibility is not used as a security boundary. Member music commands work after a server Administrator activates that server's license once.
 
 ## Update an existing VPS
 
