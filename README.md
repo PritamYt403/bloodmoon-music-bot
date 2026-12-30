@@ -46,7 +46,7 @@ The installer will:
 6. Keep the SQLite database in `/var/lib/bloodmoon-music/licenses.sqlite3`.
 7. Install and enable the `bloodmoon-music.service` systemd unit.
 
-The token and license input are hidden while typing. Do not paste secrets into GitHub files, chat messages, or screenshots.
+The installer hides the token and license-key inputs while typing. In Discord, license keys are entered in a private modal rather than a slash-command option. Do not paste secrets into GitHub files, chat messages, or screenshots.
 
 ## Service management
 
@@ -88,7 +88,7 @@ The application client ID and client secret are not required by this bot. Keep t
 
 | Command | Purpose |
 | --- | --- |
-| `/license activate key` | Activate a private license on the current Discord account. |
+| `/license activate` | Open a private form to activate a license on the current Discord account. |
 | `/connect` | Choose a voice channel for the bot. |
 | `/play query` | Search for a song or play a supported link. |
 
