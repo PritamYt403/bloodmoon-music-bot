@@ -78,6 +78,19 @@ class CoreTests(unittest.TestCase):
             with self.assertRaisesRegex(LicenseError, "locked for one hour|Try again"):
                 store.activate("BM-REAL-KEY", 123, 456)
 
+    def test_many_admin_accounts_cannot_bypass_server_lockout(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = LicenseStore(
+                str(Path(temp_dir) / "licenses.sqlite3"),
+                ["BM-SERVER-KEY"],
+            )
+            for user_id in range(100, 105):
+                for _ in range(4):
+                    with self.assertRaises(LicenseError):
+                        store.activate("BM-WRONG-KEY", user_id, 777)
+            with self.assertRaisesRegex(LicenseError, "Try again"):
+                store.activate("BM-SERVER-KEY", 999, 777)
+
     def test_unknown_license_rejected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = LicenseStore(
