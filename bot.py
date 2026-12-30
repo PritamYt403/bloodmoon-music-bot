@@ -31,6 +31,13 @@ YTDL_OPTIONS = {
     "retries": 2,
     "fragment_retries": 2,
     "extractor_retries": 2,
+    # Prefer HLS-backed streams; current YouTube GVS formats may require
+    # per-video PO tokens that are not available on every VPS/IP.
+    "extractor_args": {
+        "youtube": {
+            "player_client": ["web_safari"],
+        },
+    },
 }
 
 
@@ -219,7 +226,6 @@ class MusicPlayer:
                         stream_url,
                         executable=FFMPEG_PATH,
                         bitrate=128,
-                        application="audio",
                         before_options=build_ffmpeg_before_options(http_headers),
                         options="-vn",
                     )
@@ -243,7 +249,24 @@ class MusicPlayer:
         except RuntimeError:
             logging.debug("Playback callback arrived while the bot was shutting down.")
 
+    async def _wait_for_voice_idle(self, voice: discord.VoiceClient) -> None:
+        """Wait for discord.py's audio thread to finish its after-callback handoff."""
+        for _ in range(40):
+            if not voice.is_playing() and not voice.is_paused():
+                return
+            await asyncio.sleep(0.05)
+        logging.warning(
+            "Voice player did not become idle within 2 seconds after track completion."
+        )
+
     async def _on_track_end(self, error: Exception | None) -> None:
+        # discord.py invokes the after callback from its audio thread. Let that
+        # thread finish before starting another FFmpeg source, otherwise the next
+        # track can race the old VoiceClient player and silently fail to start.
+        voice = self.voice_client
+        if voice and voice.is_connected():
+            await self._wait_for_voice_idle(voice)
+
         if error:
             logging.error("Audio playback ended with an error: %s", error)
 
