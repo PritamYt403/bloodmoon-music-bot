@@ -543,6 +543,14 @@ class BloodMoonBot(discord.Client):
         logging.info("%s online as %s", BOT_NAME, self.user)
         if not shutil.which(FFMPEG_PATH):
             logging.error("FFmpeg was not found. Install FFmpeg before playing audio.")
+
+        # A gateway reconnect leaves queues cleared by on_disconnect. Reset the
+        # old audio-thread handoff flags so future /play requests can start.
+        for player in self.players.values():
+            player._pending_action = None
+            player._pending_previous = None
+            player._end_pending = False
+
         await self.auto_connect_configured_channel()
 
     async def on_disconnect(self) -> None:
