@@ -1,2 +1,2 @@
 discord.py[voice]==2.7.1
-yt-dlp==2026.12.12
+yt-dlp[default]==2026.12.12
