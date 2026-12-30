@@ -124,6 +124,98 @@ class SearchTests(unittest.TestCase):
 
 
 
+class MusicPlayerQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_track_end_waits_for_audio_thread_then_starts_next_track(self):
+        class FakeVoice:
+            def __init__(self):
+                self._playing_checks = iter([True, False, False])
+                self.played = []
+
+            def is_connected(self):
+                return True
+
+            def is_playing(self):
+                try:
+                    return next(self._playing_checks)
+                except StopIteration:
+                    return False
+
+            def is_paused(self):
+                return False
+
+            def play(self, source, after=None):
+                self.played.append((source, after))
+
+        voice = FakeVoice()
+        guild = MagicMock()
+        guild.voice_client = voice
+        fake_bot = MagicMock()
+        fake_bot.get_guild.return_value = guild
+        player = bot.MusicPlayer(fake_bot, 123)
+
+        finished = bot.Track(
+            "Finished song", "https://www.youtube.com/watch?v=finished", 180, 1, "Tester"
+        )
+        next_track = bot.Track(
+            "Next song", "https://www.youtube.com/watch?v=next", 200, 1, "Tester"
+        )
+        player.current = finished
+        player.queue.append(next_track)
+
+        with patch(
+            "bot.resolve_stream_url",
+            return_value=("https://media.example/next", {}),
+        ), patch("bot.discord.FFmpegOpusAudio", return_value=MagicMock()):
+            await player._on_track_end(None)
+
+        self.assertEqual(player.current, next_track)
+        self.assertEqual(list(player.history), [finished])
+        self.assertEqual(len(voice.played), 1)
+
+    async def test_unplayable_queue_item_does_not_block_later_tracks(self):
+        class FakeVoice:
+            def __init__(self):
+                self.played = []
+
+            def is_connected(self):
+                return True
+
+            def is_playing(self):
+                return False
+
+            def is_paused(self):
+                return False
+
+            def play(self, source, after=None):
+                self.played.append((source, after))
+
+        voice = FakeVoice()
+        guild = MagicMock()
+        guild.voice_client = voice
+        fake_bot = MagicMock()
+        fake_bot.get_guild.return_value = guild
+        player = bot.MusicPlayer(fake_bot, 456)
+
+        bad_track = bot.Track(
+            "Unavailable", "https://www.youtube.com/watch?v=bad", 120, 1, "Tester"
+        )
+        good_track = bot.Track(
+            "Available", "https://www.youtube.com/watch?v=good", 150, 1, "Tester"
+        )
+        player.queue.extend([bad_track, good_track])
+
+        with patch(
+            "bot.resolve_stream_url",
+            side_effect=[RuntimeError("source unavailable"), ("https://media.example/good", {})],
+        ), patch("bot.discord.FFmpegOpusAudio", return_value=MagicMock()):
+            started = await player.start_next()
+
+        self.assertTrue(started)
+        self.assertEqual(player.current, good_track)
+        self.assertEqual(len(voice.played), 1)
+        self.assertEqual(len(player.queue), 0)
+
+
 class CommandRegistrationTests(unittest.TestCase):
     def test_license_key_is_not_a_slash_command_argument(self):
         with tempfile.TemporaryDirectory() as temp_dir:
