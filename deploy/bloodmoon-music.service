@@ -18,9 +18,9 @@ TimeoutStopSec=30
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
+ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/bloodmoon-music-bot /var/lib/bloodmoon-music
+ReadWritePaths=/var/lib/bloodmoon-music
 
 [Install]
 WantedBy=multi-user.target
