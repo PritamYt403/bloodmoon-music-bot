@@ -90,6 +90,8 @@ if [[ ! -f "$ENV_FILE" ]]; then
     printf 'LICENSE_KEYS=%s\n' "$LICENSE_KEYS"
     printf 'DATABASE_PATH=%s/licenses.sqlite3\n' "$DATA_DIR"
     printf 'FFMPEG_PATH=ffmpeg\n'
+    printf 'DISCORD_GUILD_ID=\n'
+    printf 'DISCORD_VOICE_CHANNEL_ID=\n'
     printf 'LOG_LEVEL=INFO\n'
   } > "$ENV_FILE"
   unset DISCORD_TOKEN LICENSE_KEYS
@@ -98,6 +100,12 @@ if [[ ! -f "$ENV_FILE" ]]; then
 else
   echo "Existing credentials kept. Edit $ENV_FILE to change token/license keys."
 fi
+
+# Add optional auto-connect settings to older installations without overwriting values.
+grep -q '^DISCORD_GUILD_ID=' "$ENV_FILE" || printf '\nDISCORD_GUILD_ID=\n' >> "$ENV_FILE"
+grep -q '^DISCORD_VOICE_CHANNEL_ID=' "$ENV_FILE" || printf 'DISCORD_VOICE_CHANNEL_ID=\n' >> "$ENV_FILE"
+chown root:"$SERVICE_USER" "$ENV_FILE"
+chmod 0640 "$ENV_FILE"
 
 echo "[6/7] Locking application files and installing systemd service..."
 chown -R root:root "$APP_DIR"
@@ -118,4 +126,5 @@ echo "Installation finished."
 echo "Logs:   journalctl -u $SERVICE_NAME -f"
 echo "Status: systemctl status $SERVICE_NAME"
 echo "Config: nano $ENV_FILE"
+echo "Auto-connect: set DISCORD_GUILD_ID and DISCORD_VOICE_CHANNEL_ID in that file."
 echo "Update: cd $APP_DIR && git pull && sudo bash install.sh"
