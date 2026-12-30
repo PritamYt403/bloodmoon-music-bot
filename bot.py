@@ -1,0 +1,730 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import shutil
+from collections import deque
+from dataclasses import dataclass
+
+import discord
+import yt_dlp
+from discord import app_commands
+
+from core import LicenseError, LicenseStore, format_duration, validate_media_url
+
+
+BOT_NAME = "BloodMoon Music VIP Bot"
+FOOTER = "Made by PritamGaming"
+DATABASE_PATH = os.getenv("DATABASE_PATH", "data/licenses.sqlite3")
+FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg")
+MAX_QUEUE_SIZE = 50
+
+YTDL_OPTIONS = {
+    "format": "bestaudio/best",
+    "noplaylist": True,
+    "quiet": True,
+    "no_warnings": True,
+    "ignoreerrors": False,
+    "socket_timeout": 20,
+    "retries": 2,
+    "fragment_retries": 2,
+    "extractor_retries": 2,
+}
+
+
+@dataclass(frozen=True)
+class Track:
+    title: str
+    webpage_url: str
+    duration: int | None
+    requester_id: int
+    requester_name: str
+
+
+def _normalise_track(entry: dict, requester_id: int, requester_name: str) -> Track | None:
+    if not entry:
+        return None
+    webpage_url = entry.get("webpage_url") or entry.get("original_url")
+    if not webpage_url:
+        return None
+    title = str(entry.get("title") or "Unknown track").strip()[:180]
+    raw_duration = entry.get("duration")
+    try:
+        duration = int(raw_duration) if raw_duration is not None else None
+    except (TypeError, ValueError, OverflowError):
+        duration = None
+    return Track(
+        title=title or "Unknown track",
+        webpage_url=str(webpage_url),
+        duration=duration,
+        requester_id=requester_id,
+        requester_name=requester_name[:80],
+    )
+
+
+def search_tracks(
+    query: str, requester_id: int, requester_name: str
+) -> list[Track]:
+    query = query.strip()
+    if not query or len(query) > 200:
+        raise ValueError("Enter a song name or a shorter link.")
+
+    if query.lower().startswith(("http://", "https://")):
+        search_target = validate_media_url(query)
+    else:
+        search_target = f"ytsearch5:{query}"
+
+    with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
+        info = ydl.extract_info(search_target, download=False)
+
+    if not info:
+        return []
+    entries = info.get("entries")
+    if entries is None:
+        entries = [info]
+
+    tracks: list[Track] = []
+    for entry in entries:
+        track = _normalise_track(entry, requester_id, requester_name)
+        if track:
+            tracks.append(track)
+        if len(tracks) >= 5:
+            break
+    return tracks
+
+
+def resolve_stream_url(webpage_url: str) -> str:
+    with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
+        info = ydl.extract_info(webpage_url, download=False)
+
+    if not info:
+        raise RuntimeError("The audio source returned no information.")
+    if info.get("entries"):
+        info = next((item for item in info["entries"] if item), None)
+    if not info:
+        raise RuntimeError("No playable audio stream was found.")
+
+    stream_url = info.get("url")
+    if not stream_url:
+        audio_formats = [
+            item
+            for item in info.get("formats", [])
+            if item.get("url") and item.get("acodec") not in (None, "none")
+        ]
+        if audio_formats:
+            audio_formats.sort(
+                key=lambda item: (
+                    item.get("abr") or item.get("tbr") or 0,
+                    item.get("filesize") or 0,
+                ),
+                reverse=True,
+            )
+            stream_url = audio_formats[0]["url"]
+
+    if not stream_url:
+        raise RuntimeError("No playable audio stream was found.")
+    return str(stream_url)
+
+
+class MusicPlayer:
+    def __init__(self, bot: "BloodMoonBot", guild_id: int):
+        self.bot = bot
+        self.guild_id = guild_id
+        self.queue: deque[Track] = deque()
+        self.history: deque[Track] = deque(maxlen=50)
+        self.current: Track | None = None
+        self._lock = asyncio.Lock()
+        self._pending_action: str | None = None
+        self._pending_previous: Track | None = None
+
+    @property
+    def guild(self) -> discord.Guild | None:
+        return self.bot.get_guild(self.guild_id)
+
+    @property
+    def voice_client(self) -> discord.VoiceClient | None:
+        guild = self.guild
+        return guild.voice_client if guild else None
+
+    async def enqueue(self, track: Track) -> int:
+        if len(self.queue) >= MAX_QUEUE_SIZE:
+            raise ValueError(f"The queue is full (maximum {MAX_QUEUE_SIZE} tracks).")
+        self.queue.append(track)
+        await self.start_next()
+        return len(self.queue)
+
+    async def start_next(self) -> bool:
+        async with self._lock:
+            voice = self.voice_client
+            if voice is None or not voice.is_connected():
+                return False
+            if voice.is_playing() or voice.is_paused():
+                return False
+
+            while self.queue:
+                track = self.queue.popleft()
+                try:
+                    stream_url = await asyncio.to_thread(
+                        resolve_stream_url, track.webpage_url
+                    )
+                    source = discord.FFmpegPCMAudio(
+                        stream_url,
+                        executable=FFMPEG_PATH,
+                        before_options=(
+                            "-nostdin -reconnect 1 -reconnect_streamed 1 "
+                            "-reconnect_delay_max 5"
+                        ),
+                        options="-vn",
+                    )
+                    self.current = track
+                    voice.play(source, after=self._after_callback)
+                    return True
+                except Exception:
+                    logging.exception("Could not start track: %s", track.title)
+                    self.current = None
+
+            return False
+
+    def _after_callback(self, error: Exception | None) -> None:
+        try:
+            asyncio.run_coroutine_threadsafe(self._on_track_end(error), self.bot.loop)
+        except RuntimeError:
+            logging.debug("Playback callback arrived while the bot was shutting down.")
+
+    async def _on_track_end(self, error: Exception | None) -> None:
+        if error:
+            logging.error("Audio playback ended with an error: %s", error)
+
+        action = self._pending_action
+        self._pending_action = None
+        finished = self.current
+
+        if action == "stop":
+            self.queue.clear()
+            self.history.clear()
+        elif action == "previous":
+            if finished:
+                self.queue.appendleft(finished)
+            if self._pending_previous:
+                self.queue.appendleft(self._pending_previous)
+        elif finished:
+            self.history.append(finished)
+
+        self._pending_previous = None
+        self.current = None
+
+        if action != "stop":
+            await self.start_next()
+
+    async def skip(self) -> None:
+        voice = self.voice_client
+        if voice and voice.is_connected() and (voice.is_playing() or voice.is_paused()):
+            self._pending_action = "skip"
+            voice.stop()
+            return
+        await self.start_next()
+
+    async def previous(self) -> None:
+        if not self.history:
+            raise ValueError("There is no previous track in the listening history.")
+
+        previous_track = self.history.pop()
+        voice = self.voice_client
+        if voice and voice.is_connected() and (voice.is_playing() or voice.is_paused()):
+            self._pending_previous = previous_track
+            self._pending_action = "previous"
+            voice.stop()
+            return
+
+        self.queue.appendleft(previous_track)
+        await self.start_next()
+
+    async def stop(self) -> None:
+        self.queue.clear()
+        voice = self.voice_client
+        if voice and voice.is_connected() and (voice.is_playing() or voice.is_paused()):
+            self._pending_action = "stop"
+            voice.stop()
+            return
+        self.current = None
+        self.history.clear()
+        self._pending_action = None
+        self._pending_previous = None
+
+    async def resume(self) -> str:
+        voice = self.voice_client
+        if voice and voice.is_connected() and voice.is_paused():
+            voice.resume()
+            return "Playback resumed."
+        if voice and voice.is_connected() and not voice.is_playing():
+            started = await self.start_next()
+            if started:
+                return "Started the next queued track."
+        return "Nothing is paused and there are no queued tracks."
+
+
+class BloodMoonBot(discord.Client):
+    def __init__(self, license_keys: list[str]):
+        intents = discord.Intents.default()
+        intents.guilds = True
+        intents.voice_states = True
+        super().__init__(intents=intents)
+        self.tree = app_commands.CommandTree(self)
+        self.licenses = LicenseStore(DATABASE_PATH, license_keys)
+        self.players: dict[int, MusicPlayer] = {}
+
+    def player_for(self, guild_id: int) -> MusicPlayer:
+        if guild_id not in self.players:
+            self.players[guild_id] = MusicPlayer(self, guild_id)
+        return self.players[guild_id]
+
+    def has_license(self, user_id: int) -> bool:
+        return self.licenses.is_licensed(user_id)
+
+    async def setup_hook(self) -> None:
+        synced = await self.tree.sync()
+        logging.info("Synced %s global application commands.", len(synced))
+
+    async def on_ready(self) -> None:
+        logging.info("%s online as %s", BOT_NAME, self.user)
+        if not shutil.which(FFMPEG_PATH):
+            logging.warning("FFmpeg was not found. Install FFmpeg before playing audio.")
+
+    async def close(self) -> None:
+        for voice in list(self.voice_clients):
+            try:
+                await voice.disconnect(force=True)
+            except Exception:
+                logging.exception("Could not disconnect a voice client during shutdown.")
+        await super().close()
+
+
+def make_track_embed(track: Track, playing: bool) -> discord.Embed:
+    heading = "Now Playing" if playing else "Added to Queue"
+    embed = discord.Embed(
+        title=f"{BOT_NAME} • {heading}",
+        description=f"**[{discord.utils.escape_markdown(track.title)}]({track.webpage_url})**",
+        color=discord.Color.from_rgb(132, 83, 255),
+    )
+    embed.add_field(name="Duration", value=format_duration(track.duration), inline=True)
+    embed.add_field(name="Requested by", value=discord.utils.escape_markdown(track.requester_name), inline=True)
+    embed.set_footer(text=FOOTER)
+    return embed
+
+
+class MusicControls(discord.ui.View):
+    def __init__(self, bot: BloodMoonBot, player: MusicPlayer):
+        super().__init__(timeout=1800)
+        self.bot = bot
+        self.player = player
+
+    async def _authorised(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id != self.player.guild_id:
+            await interaction.response.send_message(
+                "These controls belong to a different server.", ephemeral=True
+            )
+            return False
+        if not self.bot.has_license(interaction.user.id):
+            await interaction.response.send_message(
+                "Activate your license with /license activate first.", ephemeral=True
+            )
+            return False
+        return True
+
+    @discord.ui.button(label="Stop", style=discord.ButtonStyle.danger, emoji="⏹️")
+    async def stop_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not await self._authorised(interaction):
+            return
+        await self.player.stop()
+        await interaction.response.send_message("Playback stopped and queue cleared.", ephemeral=True)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.primary, emoji="⏭️")
+    async def next_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not await self._authorised(interaction):
+            return
+        await self.player.skip()
+        await interaction.response.send_message("Skipped to the next track.", ephemeral=True)
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, emoji="⏮️")
+    async def previous_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not await self._authorised(interaction):
+            return
+        try:
+            await self.player.previous()
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        await interaction.response.send_message("Playing the previous track.", ephemeral=True)
+
+    @discord.ui.button(label="Start", style=discord.ButtonStyle.success, emoji="▶️")
+    async def start_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not await self._authorised(interaction):
+            return
+        message = await self.player.resume()
+        await interaction.response.send_message(message, ephemeral=True)
+
+
+class VoiceChannelSelect(discord.ui.Select):
+    def __init__(self, parent: "VoiceChannelPicker", channels: list[discord.VoiceChannel]):
+        self.parent = parent
+        options = [
+            discord.SelectOption(
+                label=channel.name[:100],
+                value=str(channel.id),
+                description=f"{len(channel.members)} member(s)",
+            )
+            for channel in channels[:25]
+        ]
+        super().__init__(
+            placeholder="Choose a voice channel",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self.parent.connect_selected(interaction, self.values[0])
+
+
+class VoiceChannelPicker(discord.ui.View):
+    def __init__(
+        self,
+        bot: BloodMoonBot,
+        requester_id: int,
+        channels: list[discord.VoiceChannel],
+    ):
+        super().__init__(timeout=120)
+        self.bot = bot
+        self.requester_id = requester_id
+        self.add_item(VoiceChannelSelect(self, channels))
+
+    async def connect_selected(
+        self, interaction: discord.Interaction, channel_id: str
+    ) -> None:
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message(
+                "Only the person who opened this selector can use it.", ephemeral=True
+            )
+            return
+        if not self.bot.has_license(interaction.user.id):
+            await interaction.response.send_message(
+                "Activate your license with /license activate first.", ephemeral=True
+            )
+            return
+        guild = interaction.guild
+        channel = guild.get_channel(int(channel_id)) if guild else None
+        if not isinstance(channel, discord.VoiceChannel):
+            await interaction.response.send_message(
+                "That voice channel is no longer available.", ephemeral=True
+            )
+            return
+
+        member = guild.me
+        permissions = channel.permissions_for(member) if member else None
+        if not permissions or not permissions.connect or not permissions.speak:
+            await interaction.response.send_message(
+                "The bot needs Connect and Speak permissions in that channel.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            voice = guild.voice_client
+            if voice and voice.is_connected():
+                if voice.channel and voice.channel.id == channel.id:
+                    await interaction.followup.send(
+                        f"Already connected to **{channel.name}**.", ephemeral=True
+                    )
+                    return
+                await voice.move_to(channel)
+            else:
+                await channel.connect(self_deaf=True)
+            await interaction.followup.send(
+                f"Connected to **{channel.name}**.", ephemeral=True
+            )
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "Discord denied the voice connection. Check the bot's channel permissions.",
+                ephemeral=True,
+            )
+        except (discord.ClientException, asyncio.TimeoutError, OSError):
+            logging.exception("Voice connection failed.")
+            await interaction.followup.send(
+                "Could not connect to that channel. Check the bot permissions and try again.",
+                ephemeral=True,
+            )
+
+
+class TrackSelect(discord.ui.Select):
+    def __init__(
+        self,
+        parent: "TrackSearchView",
+        tracks: list[Track],
+    ):
+        self.parent = parent
+        options = [
+            discord.SelectOption(
+                label=track.title[:100] or "Unknown track",
+                value=str(index),
+                description=f"Duration: {format_duration(track.duration)}"[:100],
+            )
+            for index, track in enumerate(tracks[:5])
+        ]
+        super().__init__(
+            placeholder="Select the correct song",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self.parent.add_selected(interaction, int(self.values[0]))
+
+
+class TrackSearchView(discord.ui.View):
+    def __init__(
+        self,
+        bot: BloodMoonBot,
+        player: MusicPlayer,
+        requester_id: int,
+        tracks: list[Track],
+    ):
+        super().__init__(timeout=90)
+        self.bot = bot
+        self.player = player
+        self.requester_id = requester_id
+        self.tracks = tracks
+        self.add_item(TrackSelect(self, tracks))
+
+    async def add_selected(
+        self, interaction: discord.Interaction, selected_index: int
+    ) -> None:
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message(
+                "Only the person who searched can choose a result.", ephemeral=True
+            )
+            return
+        if not self.bot.has_license(interaction.user.id):
+            await interaction.response.send_message(
+                "Activate your license with /license activate first.", ephemeral=True
+            )
+            return
+        if not self.player.voice_client or not self.player.voice_client.is_connected():
+            await interaction.response.send_message(
+                "Connect the bot to a voice channel first using /connect.", ephemeral=True
+            )
+            return
+
+        track = self.tracks[selected_index]
+        try:
+            await self.player.enqueue(track)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+
+        is_playing = self.player.current == track
+        await interaction.response.send_message(
+            embed=make_track_embed(track, is_playing),
+            view=MusicControls(self.bot, self.player),
+        )
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    )
+    token = os.getenv("DISCORD_TOKEN", "").strip()
+    license_keys = [
+        item.strip()
+        for item in os.getenv("LICENSE_KEYS", "").split(",")
+        if item.strip()
+    ]
+
+    if not token:
+        raise SystemExit("Missing DISCORD_TOKEN environment variable.")
+    if not license_keys:
+        raise SystemExit("Missing LICENSE_KEYS environment variable. Add at least one private key.")
+    if not shutil.which(FFMPEG_PATH):
+        logging.warning("FFmpeg was not found. Install it before using music playback.")
+
+    client = BloodMoonBot(license_keys)
+    client.run(token)
+
+
+bot = None
+
+
+def create_bot(license_keys: list[str]) -> BloodMoonBot:
+    client = BloodMoonBot(license_keys)
+
+    @client.tree.command(name="connect", description="Choose a voice channel for the music bot.")
+    @app_commands.guild_only()
+    async def connect(interaction: discord.Interaction) -> None:
+        if not client.has_license(interaction.user.id):
+            await interaction.response.send_message(
+                "Activate your license with /license activate first.", ephemeral=True
+            )
+            return
+        guild = interaction.guild
+        if guild is None:
+            await interaction.response.send_message("Use this command in a server.", ephemeral=True)
+            return
+        member = guild.me
+        channels = [
+            channel
+            for channel in guild.voice_channels
+            if member
+            and channel.permissions_for(member).connect
+            and channel.permissions_for(member).speak
+        ]
+        if not channels:
+            await interaction.response.send_message(
+                "No voice channels are available with Connect and Speak permissions.",
+                ephemeral=True,
+            )
+            return
+
+        view = VoiceChannelPicker(client, interaction.user.id, channels)
+        await interaction.response.send_message(
+            "Select the voice channel to connect to:",
+            view=view,
+            ephemeral=True,
+        )
+
+    @client.tree.command(name="play", description="Search for a song or play a supported music link.")
+    @app_commands.describe(query="Song name or a YouTube / SoundCloud link")
+    @app_commands.guild_only()
+    async def play(interaction: discord.Interaction, query: str) -> None:
+        if not client.has_license(interaction.user.id):
+            await interaction.response.send_message(
+                "Activate your license with /license activate first.", ephemeral=True
+            )
+            return
+        guild = interaction.guild
+        if guild is None or guild.voice_client is None or not guild.voice_client.is_connected():
+            await interaction.response.send_message(
+                "Connect the bot first using /connect.", ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            tracks = await asyncio.to_thread(
+                search_tracks,
+                query,
+                interaction.user.id,
+                interaction.user.display_name,
+            )
+        except (ValueError, yt_dlp.utils.DownloadError) as exc:
+            await interaction.followup.send(f"Search failed: {str(exc)[:300]}", ephemeral=True)
+            return
+        except Exception:
+            logging.exception("Unexpected song search error.")
+            await interaction.followup.send(
+                "Something went wrong while searching. Please try another query.",
+                ephemeral=True,
+            )
+            return
+
+        if not tracks:
+            await interaction.followup.send(
+                "No matching tracks were found. Try a different song name or supported link.",
+                ephemeral=True,
+            )
+            return
+
+        player = client.player_for(guild.id)
+        if query.strip().lower().startswith(("http://", "https://")):
+            track = tracks[0]
+            try:
+                await player.enqueue(track)
+            except ValueError as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+                return
+            await interaction.followup.send(
+                embed=make_track_embed(track, player.current == track),
+                view=MusicControls(client, player),
+                ephemeral=True,
+            )
+            return
+
+        view = TrackSearchView(client, player, interaction.user.id, tracks)
+        await interaction.followup.send(
+            "Choose the correct result from the list:",
+            view=view,
+            ephemeral=True,
+        )
+
+    license_group = app_commands.Group(
+        name="license",
+        description="Activate your BloodMoon Music VIP license.",
+    )
+
+    @license_group.command(name="activate", description="Activate your personal license key.")
+    @app_commands.describe(key="Your private license key")
+    async def activate(interaction: discord.Interaction, key: str) -> None:
+        try:
+            result = client.licenses.activate(key, interaction.user.id)
+        except LicenseError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+
+        if result == "already_active":
+            message = "Your license is already active on this Discord account."
+        else:
+            message = "License activated successfully. You can now use the music commands."
+        await interaction.response.send_message(message, ephemeral=True)
+
+    client.tree.add_command(license_group)
+
+    @client.tree.error
+    async def on_app_command_error(
+        interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        original = getattr(error, "original", error)
+        logging.error(
+            "Application command error: %s",
+            original,
+            exc_info=(type(original), original, original.__traceback__),
+        )
+        message = "The command failed unexpectedly. Please try again."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+        except discord.HTTPException:
+            logging.exception("Could not send command error response.")
+
+    return client
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    )
+    discord_token = os.getenv("DISCORD_TOKEN", "").strip()
+    license_keys = [
+        item.strip()
+        for item in os.getenv("LICENSE_KEYS", "").split(",")
+        if item.strip()
+    ]
+    if not discord_token:
+        raise SystemExit("Missing DISCORD_TOKEN environment variable.")
+    if not license_keys:
+        raise SystemExit("Missing LICENSE_KEYS environment variable.")
+    if not shutil.which(FFMPEG_PATH):
+        logging.warning("FFmpeg was not found. Install it before using music playback.")
+    create_bot(license_keys).run(discord_token)
