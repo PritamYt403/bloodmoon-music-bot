@@ -17,9 +17,6 @@ ALLOWED_MEDIA_HOSTS = {
     "m.youtube.com",
     "music.youtube.com",
     "youtu.be",
-    "soundcloud.com",
-    "www.soundcloud.com",
-    "on.soundcloud.com",
 }
 
 
@@ -32,7 +29,7 @@ def validate_media_url(value: str) -> str:
     host = (parsed.hostname or "").lower().rstrip(".")
     if parsed.scheme != "https" or host not in ALLOWED_MEDIA_HOSTS:
         raise ValueError(
-            "Use a public YouTube, YouTube Music, or SoundCloud HTTPS link."
+            "Use a public YouTube or YouTube Music HTTPS link."
         )
     if parsed.username or parsed.password:
         raise ValueError("Links containing user credentials are not supported.")
