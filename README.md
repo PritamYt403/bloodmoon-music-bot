@@ -18,7 +18,7 @@ A licensed Discord music bot with voice-channel selection, song search, per-serv
 
 ## Requirements
 
-- Ubuntu 22.04 / 24.04 or a recent Debian release.
+- Ubuntu 24.04 or newer, or Debian 13 or newer.
 - Python 3.12 or newer.
 - FFmpeg (installed automatically by the VPS installer).
 - A Discord application with a bot user and a private license key.
