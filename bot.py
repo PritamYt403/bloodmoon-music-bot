@@ -19,7 +19,10 @@ BOT_NAME = "BloodMoon Music VIP Bot"
 FOOTER = "Made by PritamGaming"
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/licenses.sqlite3")
 FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg")
+DISCORD_GUILD_ID = os.getenv("DISCORD_GUILD_ID", "").strip()
+DISCORD_VOICE_CHANNEL_ID = os.getenv("DISCORD_VOICE_CHANNEL_ID", "").strip()
 MAX_QUEUE_SIZE = 50
+MAX_TRACKS_PER_MEMBER = 5
 
 YTDL_OPTIONS = {
     # Prefer an HLS audio stream where YouTube provides one. This avoids
@@ -225,6 +228,16 @@ class MusicPlayer:
         async with self._lock:
             if len(self.queue) >= MAX_QUEUE_SIZE:
                 raise ValueError(f"The queue is full (maximum {MAX_QUEUE_SIZE} tracks).")
+            member_pending = sum(
+                queued.requester_id == track.requester_id for queued in self.queue
+            )
+            if self.current and self.current.requester_id == track.requester_id:
+                member_pending += 1
+            if member_pending >= MAX_TRACKS_PER_MEMBER:
+                raise ValueError(
+                    f"You can have at most {MAX_TRACKS_PER_MEMBER} of your songs "
+                    "playing or waiting in this server's queue."
+                )
             self.queue.append(track)
             self.last_error = None
             await self._start_next_locked()
@@ -400,57 +413,174 @@ class BloodMoonBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.licenses = LicenseStore(DATABASE_PATH, license_keys)
         self.players: dict[int, MusicPlayer] = {}
+        self._auto_connect_lock = asyncio.Lock()
+        self._closing = False
 
     def player_for(self, guild_id: int) -> MusicPlayer:
         if guild_id not in self.players:
             self.players[guild_id] = MusicPlayer(self, guild_id)
         return self.players[guild_id]
 
-    def has_license(self, user_id: int) -> bool:
-        return self.licenses.is_licensed(user_id)
+    def has_active_license(self, guild_id: int | str) -> bool:
+        """A license unlocks only the Discord server that activated it."""
+        return self.licenses.has_active_license(guild_id)
 
-    def has_active_license(self) -> bool:
-        # One admin activates the bot license; all server members can then play.
-        return self.licenses.has_any_active_license()
+    async def auto_connect_configured_channel(
+        self, expected_guild_id: int | None = None
+    ) -> bool:
+        """Connect to the configured voice channel after login/license activation."""
+        if self._closing:
+            return False
+        if not DISCORD_GUILD_ID and not DISCORD_VOICE_CHANNEL_ID:
+            logging.info(
+                "Auto-connect disabled. Set DISCORD_GUILD_ID and "
+                "DISCORD_VOICE_CHANNEL_ID in /etc/bloodmoon-music/bot.env."
+            )
+            return False
+        if not DISCORD_GUILD_ID or not DISCORD_VOICE_CHANNEL_ID:
+            logging.error(
+                "Auto-connect requires both DISCORD_GUILD_ID and "
+                "DISCORD_VOICE_CHANNEL_ID."
+            )
+            return False
+        if not DISCORD_GUILD_ID.isdigit() or not DISCORD_VOICE_CHANNEL_ID.isdigit():
+            logging.error("Auto-connect IDs must contain digits only.")
+            return False
+
+        guild_id = int(DISCORD_GUILD_ID)
+        channel_id = int(DISCORD_VOICE_CHANNEL_ID)
+        if expected_guild_id is not None and guild_id != expected_guild_id:
+            return False
+        if not self.has_active_license(guild_id):
+            logging.warning(
+                "Auto-connect skipped: this Discord server has not activated its license."
+            )
+            return False
+
+        async with self._auto_connect_lock:
+            if self._closing:
+                return False
+            guild = self.get_guild(guild_id)
+            if guild is None:
+                logging.error(
+                    "Auto-connect failed: bot is not in configured server %s.",
+                    guild_id,
+                )
+                return False
+            try:
+                channel = self.get_channel(channel_id)
+                if channel is None:
+                    channel = await self.fetch_channel(channel_id)
+                if not isinstance(channel, discord.VoiceChannel):
+                    logging.error(
+                        "Auto-connect failed: channel %s is not a standard voice channel.",
+                        channel_id,
+                    )
+                    return False
+                if channel.guild.id != guild_id:
+                    logging.error(
+                        "Auto-connect failed: channel %s belongs to another server.",
+                        channel_id,
+                    )
+                    return False
+
+                bot_member = guild.me
+                if bot_member is None and self.user is not None:
+                    bot_member = await guild.fetch_member(self.user.id)
+                permissions = (
+                    channel.permissions_for(bot_member) if bot_member else None
+                )
+                if not permissions or not permissions.connect or not permissions.speak:
+                    logging.error(
+                        "Auto-connect requires Connect and Speak permissions "
+                        "in voice channel %s.",
+                        channel_id,
+                    )
+                    return False
+
+                voice = guild.voice_client
+                already_connected = bool(
+                    voice
+                    and voice.is_connected()
+                    and voice.channel
+                    and voice.channel.id == channel_id
+                )
+                if voice and voice.is_connected():
+                    if not already_connected:
+                        await voice.move_to(channel)
+                    await guild.change_voice_state(
+                        channel=channel, self_mute=False, self_deaf=True
+                    )
+                else:
+                    await channel.connect(self_deaf=True, self_mute=False)
+
+                logging.info(
+                    "Auto-connected to voice channel '%s' in server '%s'.",
+                    channel.name,
+                    guild.name,
+                )
+                return True
+            except (
+                discord.Forbidden,
+                discord.NotFound,
+                discord.HTTPException,
+                discord.ClientException,
+                asyncio.TimeoutError,
+                OSError,
+            ):
+                logging.exception("Could not auto-connect to configured voice channel.")
+                return False
 
     async def setup_hook(self) -> None:
         synced = await self.tree.sync()
         self.add_view(MusicControls(self))
         logging.info(
-            "Synced %s global application commands and registered persistent music controls.",
+            "Synced %s global commands and registered persistent music controls.",
             len(synced),
         )
 
     async def on_ready(self) -> None:
         logging.info("%s online as %s", BOT_NAME, self.user)
         if not shutil.which(FFMPEG_PATH):
-            logging.warning("FFmpeg was not found. Install FFmpeg before playing audio.")
+            logging.error("FFmpeg was not found. Install FFmpeg before playing audio.")
+        await self.auto_connect_configured_channel()
 
     async def on_disconnect(self) -> None:
-        # Clear playback state before stopping sources so callbacks cannot start
-        # another queued track while the gateway is offline.
+        # On a Discord gateway disconnect, stop stale playback and leave voice.
+        # on_ready will attempt the configured auto-connect after reconnection.
         if self.voice_clients:
-            logging.warning("Discord gateway disconnected; leaving all voice channels.")
+            logging.warning("Discord gateway disconnected; leaving voice channels.")
         for player in self.players.values():
             player.queue.clear()
             player.history.clear()
             player.current = None
             player._pending_action = "stop"
             player._pending_previous = None
+            player._end_pending = True
         for voice in list(self.voice_clients):
             try:
                 voice.stop()
                 await voice.disconnect(force=True)
             except Exception:
-                logging.exception("Could not leave a voice channel after gateway disconnect.")
+                logging.exception("Could not leave voice after gateway disconnect.")
 
     async def close(self) -> None:
+        # systemd sends SIGINT on normal stop/reboot; leave Discord voice cleanly.
+        self._closing = True
+        for player in self.players.values():
+            player.queue.clear()
+            player.history.clear()
+            player._pending_action = "stop"
+            player._pending_previous = None
+            player._end_pending = True
         for voice in list(self.voice_clients):
             try:
+                voice.stop()
                 await voice.disconnect(force=True)
             except Exception:
                 logging.exception("Could not disconnect a voice client during shutdown.")
         await super().close()
+        logging.info("BloodMoon Music stopped; voice connections were closed.")
 
 
 def make_track_embed(track: Track, playing: bool) -> discord.Embed:
@@ -478,7 +608,7 @@ class MusicControls(discord.ui.View):
                 ephemeral=True,
             )
             return False
-        if not self.bot.has_active_license():
+        if not self.bot.has_active_license(interaction.guild_id):
             await interaction.response.send_message(
                 "Ask a server administrator to activate the music bot license first.",
                 ephemeral=True,
@@ -618,7 +748,7 @@ class VoiceChannelPicker(discord.ui.View):
                 ephemeral=True,
             )
             return
-        if not self.bot.has_active_license():
+        if not self.bot.has_active_license(interaction.guild_id):
             await interaction.response.send_message(
                 "A server administrator must activate the bot license first.",
                 ephemeral=True,
@@ -731,7 +861,7 @@ class TrackSearchView(discord.ui.View):
                 "Only the person who searched can choose a result.", ephemeral=True
             )
             return
-        if not self.bot.has_active_license():
+        if not self.bot.has_active_license(interaction.guild_id):
             await interaction.response.send_message(
                 "Ask a server administrator to activate the music bot license first.",
                 ephemeral=True,
@@ -789,24 +919,55 @@ class LicenseActivationModal(discord.ui.Modal, title="BloodMoon License Activati
         style=discord.TextStyle.short,
     )
 
-    def __init__(self, client: BloodMoonBot):
+    def __init__(
+        self,
+        client: BloodMoonBot,
+        guild_id: int,
+        admin_id: int,
+    ):
         super().__init__(timeout=180)
         self.client = client
+        self.guild_id = guild_id
+        self.admin_id = admin_id
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        try:
-            result = self.client.licenses.activate(
-                str(self.license_key.value), interaction.user.id
+        if (
+            interaction.guild_id != self.guild_id
+            or interaction.user.id != self.admin_id
+            or not interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "Only the administrator who opened this form can activate this server's license.",
+                ephemeral=True,
             )
-        except LicenseError as exc:
-            await interaction.response.send_message(str(exc), ephemeral=True)
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            result = self.client.licenses.activate(
+                str(self.license_key.value),
+                interaction.user.id,
+                interaction.guild_id,
+            )
+        except LicenseError as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
+            return
+
+        connected = await self.client.auto_connect_configured_channel(
+            interaction.guild_id
+        )
         if result == "already_active":
-            message = "Your license is already active on this Discord account."
+            message = "This Discord server's license is already active."
         else:
-            message = "License activated successfully. You can now use the music commands."
-        await interaction.response.send_message(message, ephemeral=True)
+            message = "License activated successfully for this Discord server."
+        if connected:
+            message += " The bot has joined your configured voice channel."
+        else:
+            message += (
+                " Set DISCORD_GUILD_ID and DISCORD_VOICE_CHANNEL_ID in "
+                "/etc/bloodmoon-music/bot.env, then restart the service for auto-connect."
+            )
+        await interaction.followup.send(message, ephemeral=True)
 
     async def on_error(
         self, interaction: discord.Interaction, error: Exception
@@ -828,9 +989,17 @@ class LicenseActivationModal(discord.ui.Modal, title="BloodMoon License Activati
 def create_bot(license_keys: list[str]) -> BloodMoonBot:
     client = BloodMoonBot(license_keys)
 
-    # Commands are globally synced and visible to all members.
-    # Runtime checks below restrict administrative commands without hiding
-    # them from the Discord command picker.
+    # Commands remain visible; authorization is enforced server-side.
+    def require_server_license(interaction: discord.Interaction) -> bool:
+        if (
+            interaction.guild_id is None
+            or not client.has_active_license(interaction.guild_id)
+        ):
+            raise app_commands.CheckFailure(
+                "This Discord server does not have an active BloodMoon Music license."
+            )
+        return True
+
     @client.tree.command(
         name="connect",
         description="Administrator: connect the music bot to a voice channel.",
@@ -838,7 +1007,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
     @app_commands.guild_only()
     @app_commands.checks.has_permissions(administrator=True)
     async def connect(interaction: discord.Interaction) -> None:
-        if not client.has_active_license():
+        if not client.has_active_license(interaction.guild_id):
             await interaction.response.send_message(
                 "Activate the bot license with /license activate first.",
                 ephemeral=True,
@@ -881,6 +1050,12 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         song_or_url="Song name to search on YouTube, or a public YouTube link"
     )
     @app_commands.guild_only()
+    @app_commands.check(require_server_license)
+    @app_commands.checks.cooldown(
+        3,
+        10.0,
+        key=lambda interaction: (interaction.guild_id, interaction.user.id),
+    )
     async def play(interaction: discord.Interaction, song_or_url: str) -> None:
         guild = interaction.guild
         if guild is None:
@@ -888,7 +1063,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
                 "Use this command inside a server.", ephemeral=True
             )
             return
-        if not client.has_active_license():
+        if not client.has_active_license(interaction.guild_id):
             await interaction.response.send_message(
                 "Ask a server administrator to run /license activate first.",
                 ephemeral=True,
@@ -1009,6 +1184,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         description="Show this server's shared music queue.",
     )
     @app_commands.guild_only()
+    @app_commands.check(require_server_license)
     async def queue_command(interaction: discord.Interaction) -> None:
         player = client.player_for(interaction.guild_id)
         lines = []
@@ -1045,6 +1221,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         description="Show the song currently playing in this server.",
     )
     @app_commands.guild_only()
+    @app_commands.check(require_server_license)
     async def nowplaying(interaction: discord.Interaction) -> None:
         player = client.player_for(interaction.guild_id)
         if not player.current:
@@ -1061,6 +1238,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         description="Pause the music currently playing in this server.",
     )
     @app_commands.guild_only()
+    @app_commands.check(require_server_license)
     async def pause_command(interaction: discord.Interaction) -> None:
         player = client.player_for(interaction.guild_id)
         voice = player.voice_client
@@ -1076,6 +1254,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         description="Resume playback or start the next queued song.",
     )
     @app_commands.guild_only()
+    @app_commands.check(require_server_license)
     async def resume_command(interaction: discord.Interaction) -> None:
         player = client.player_for(interaction.guild_id)
         message = await player.resume()
@@ -1086,6 +1265,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         description="Skip the current song and play the next queued song.",
     )
     @app_commands.guild_only()
+    @app_commands.check(require_server_license)
     async def skip_command(interaction: discord.Interaction) -> None:
         player = client.player_for(interaction.guild_id)
         await player.skip()
@@ -1099,6 +1279,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         description="Play the previous song from this server's history.",
     )
     @app_commands.guild_only()
+    @app_commands.check(require_server_license)
     async def previous_command(interaction: discord.Interaction) -> None:
         player = client.player_for(interaction.guild_id)
         try:
@@ -1115,6 +1296,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         description="Stop playback and clear this server's shared queue.",
     )
     @app_commands.guild_only()
+    @app_commands.check(require_server_license)
     async def stop_command(interaction: discord.Interaction) -> None:
         player = client.player_for(interaction.guild_id)
         await player.stop()
@@ -1135,19 +1317,15 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
     @app_commands.guild_only()
     @app_commands.checks.has_permissions(administrator=True)
     async def activate(interaction: discord.Interaction) -> None:
-        if client.has_active_license():
-            if client.has_license(interaction.user.id):
-                await interaction.response.send_message(
-                    "The bot license is already activated by this administrator.",
-                    ephemeral=True,
-                )
-            else:
-                await interaction.response.send_message(
-                    "The bot license is already active. All members can now use /play.",
-                    ephemeral=True,
-                )
+        if client.has_active_license(interaction.guild_id):
+            await interaction.response.send_message(
+                "This Discord server already has an active BloodMoon Music license.",
+                ephemeral=True,
+            )
             return
-        await interaction.response.send_modal(LicenseActivationModal(client))
+        await interaction.response.send_modal(
+            LicenseActivationModal(client, interaction.guild_id, interaction.user.id)
+        )
 
     client.tree.add_command(license_group)
 
@@ -1165,6 +1343,13 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
             message = "Only server administrators can use this command."
         elif isinstance(original, app_commands.NoPrivateMessage):
             message = "Use this command inside a server."
+        elif isinstance(original, app_commands.CommandOnCooldown):
+            message = (
+                f"You're using /play too quickly. Try again in "
+                f"{original.retry_after:.1f} seconds."
+            )
+        elif isinstance(original, app_commands.CheckFailure):
+            message = str(original) or "This server is not authorized to use this command."
         else:
             message = "The command failed unexpectedly. Please try again."
         try:
