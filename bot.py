@@ -971,6 +971,40 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         )
 
     @client.tree.command(
+        name="help",
+        description="Show all BloodMoon Music commands and who can use them.",
+    )
+    @app_commands.guild_only()
+    async def help_command(interaction: discord.Interaction) -> None:
+        embed = discord.Embed(
+            title="BloodMoon Music VIP • Commands",
+            description="All commands are visible to server members.",
+            color=discord.Color.from_rgb(132, 83, 255),
+        )
+        embed.add_field(
+            name="Member commands",
+            value=(
+                "/play song_or_url — search YouTube or add a YouTube link.\n"
+                "/queue — view the shared server queue.\n"
+                "/nowplaying — show the current song.\n"
+                "/pause and /resume — control playback.\n"
+                "/skip and /previous — change the current song.\n"
+                "/stop — stop music and clear the queue."
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="Administrator commands",
+            value=(
+                "/license activate — activate the bot license once.\n"
+                "/connect — choose the voice channel."
+            ),
+            inline=False,
+        )
+        embed.set_footer(text=FOOTER)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @client.tree.command(
         name="queue",
         description="Show this server's shared music queue.",
     )
