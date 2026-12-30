@@ -260,6 +260,23 @@ class MusicPlayerQueueTests(unittest.IsolatedAsyncioTestCase):
         await player.enqueue(another_member)
         self.assertEqual(list(player.queue)[-1], another_member)
 
+    async def test_gateway_reconnect_resets_player_handoff_state(self):
+        client = bot.create_bot(["BM-TEST-KEY"])
+        player = client.player_for(123)
+        player._end_pending = True
+        player._pending_action = "stop"
+        player._pending_previous = bot.Track(
+            "Previous", "https://www.youtube.com/watch?v=previous", 120, 1, "Tester"
+        )
+        client.auto_connect_configured_channel = AsyncMock(return_value=False)
+
+        await client.on_ready()
+
+        self.assertFalse(player._end_pending)
+        self.assertIsNone(player._pending_action)
+        self.assertIsNone(player._pending_previous)
+        client.auto_connect_configured_channel.assert_awaited_once_with()
+
     async def test_auto_connect_uses_configured_channel_and_keeps_self_mute_off(self):
         guild = MagicMock()
         guild.id = 123456
