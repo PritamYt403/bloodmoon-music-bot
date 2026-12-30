@@ -102,5 +102,32 @@ class StreamResolutionTests(unittest.TestCase):
             bot.resolve_stream_url("https://www.youtube.com/watch?v=test")
 
 
+class SearchTests(unittest.TestCase):
+    @patch("bot.yt_dlp.YoutubeDL")
+    def test_song_search_combines_youtube_and_soundcloud_results(self, youtube_dl_class):
+        youtube_dl = MagicMock()
+        youtube_dl.__enter__ = MagicMock(return_value=youtube_dl)
+        youtube_dl.__exit__ = MagicMock(return_value=False)
+        youtube_dl.extract_info.side_effect = [
+            {
+                "entries": [
+                    {"title": "YouTube Song", "webpage_url": "https://www.youtube.com/watch?v=one", "duration": 180},
+                ]
+            },
+            {
+                "entries": [
+                    {"title": "SoundCloud Song", "webpage_url": "https://soundcloud.com/artist/song", "duration": 175},
+                ]
+            },
+        ]
+        youtube_dl_class.return_value = youtube_dl
+
+        tracks = bot.search_tracks("test song", 123, "Tester")
+
+        self.assertEqual([track.title for track in tracks], ["YouTube Song", "SoundCloud Song"])
+        self.assertEqual(youtube_dl.extract_info.call_args_list[0].args[0], "ytsearch3:test song")
+        self.assertEqual(youtube_dl.extract_info.call_args_list[1].args[0], "scsearch3:test song")
+
+
 if __name__ == "__main__":
     unittest.main()
