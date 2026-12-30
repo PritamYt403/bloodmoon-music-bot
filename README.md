@@ -6,15 +6,16 @@ A licensed Discord music bot with voice-channel selection, song search, per-serv
 
 ## Features
 
-- `/connect` — choose a voice channel and connect.
-- `/play` — search for a song or provide a public YouTube / YouTube Music HTTPS link.
-- Search results appear in a selector so the requester can choose the correct track.
-- Song-name searches use YouTube only and show up to five results.
-- Separate playback queue and listening history for each Discord server.
-- Automatically starts the next queued track when the current track finishes.
-- Skips an unavailable track and continues with the next playable queue item.
-- Playback controls: Stop, Next, Previous, and Pause / Resume.
-- Private license activation with `/license activate`.
+- `/play song_or_url` — every member can search YouTube or submit a public YouTube link.
+- Song-name searches use fast flat YouTube search and show up to five results; the requester selects the exact result.
+- Every member's selected track joins one shared queue for that server.
+- Automatically starts the next queued track after the current song finishes.
+- Skips unavailable tracks and continues with the next playable queue item.
+- Member commands: `/play`, `/queue`, `/nowplaying`, `/pause`, `/resume`, `/skip`, `/previous`, and `/stop`.
+- Administrator-only setup commands: `/connect` and `/license activate`.
+- All commands remain visible in the Discord slash-command picker; setup commands reject non-administrators when invoked.
+- One administrator activates the configured bot license once; all server members can then use music features.
+- Playback buttons: Stop, Next, Previous, and Pause / Resume.
 - SQLite stores SHA-256 license hashes, not the original license keys.
 - FFmpeg receives the HTTP headers supplied by yt-dlp for the extracted stream.
 - systemd service and installer for Ubuntu / Debian VPS hosting.
@@ -82,18 +83,26 @@ Back up `/var/lib/bloodmoon-music/licenses.sqlite3` securely. It contains activa
 1. Create the application and bot in the Discord Developer Portal.
 2. Invite it with the `bot` and `applications.commands` scopes.
 3. Give it View Channel, Send Messages, Embed Links, Connect, and Speak permissions in the intended server/voice channels.
-4. Activate a configured license using `/license activate key`.
-5. Run `/connect`, select a voice channel, then use `/play song name`.
+4. A server Administrator runs `/license activate` and enters the private key modal.
+5. A server Administrator runs `/connect` and selects the voice channel.
+6. Any member can run `/play song name`, select the correct YouTube result, and add it to the shared server queue.
 
 The application client ID and client secret are not required by this bot. Keep the bot token private.
 
 ## Commands
 
-| Command | Purpose |
-| --- | --- |
-| `/license activate` | Open a private form to activate a license on the current Discord account. |
-| `/connect` | Choose a voice channel for the bot. |
-| `/play query` | Search for a song or play a supported link. |
+| Command | Who can use it | Purpose |
+| --- | --- | --- |
+| `/play song_or_url` | All members | Search YouTube or add a public video URL to the shared queue. |
+| `/queue` | All members | Show the current song and upcoming queue. |
+| `/nowplaying` | All members | Show the current song. |
+| `/pause`, `/resume` | All members | Pause or resume music. |
+| `/skip`, `/previous` | All members | Skip or replay a previous track. |
+| `/stop` | All members | Stop playback and clear the shared queue. |
+| `/connect` | Server Administrators | Choose the voice channel. |
+| `/license activate` | Server Administrators | Activate the private bot license once. |
+
+Commands are globally synced and visible in the server's slash-command picker. Administrator-only commands use runtime permission checks, so members can see them but cannot execute them.
 
 ## Playback notes
 
