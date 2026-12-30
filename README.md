@@ -16,7 +16,7 @@ A Discord music bot with YouTube search, member-selected results, one shared que
 - Member commands: `/help`, `/play`, `/queue`, `/nowplaying`, `/pause`, `/resume`, `/skip`, `/previous`, and `/stop`.
 - Administrator setup commands: `/license activate` and `/connect`. They remain visible in the slash-command picker but reject non-administrators when invoked.
 - One license key is bound to one Discord server and one activating administrator.
-- Failed license attempts are stored in SQLite; five incorrect attempts within ten minutes lock that administrator out for one hour.
+- Failed license attempts are stored in SQLite; five incorrect attempts within ten minutes lock that administrator out for one hour, and twenty failed attempts across a server lock that server's activation for one hour.
 - License keys are stored as SHA-256 hashes, not plaintext.
 - Optional VPS auto-connect: the service joins a configured voice channel after startup and disconnects when the service shuts down normally.
 - FFmpeg Opus playback, Deno JavaScript runtime support, private environment configuration, and a systemd service.
