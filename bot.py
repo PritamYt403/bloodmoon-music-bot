@@ -36,6 +36,11 @@ YTDL_OPTIONS = {
     "retries": 1,
     "fragment_retries": 2,
     "extractor_retries": 1,
+    "extractor_args": {
+        "youtube": {
+            "player_client": ["tv"],
+        },
+    },
 }
 
 # Flat search avoids resolving media URLs for all five search results.
