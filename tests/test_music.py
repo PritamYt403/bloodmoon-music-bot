@@ -2,7 +2,7 @@ import shlex
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import bot
 
@@ -216,6 +216,81 @@ class MusicPlayerQueueTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(list(player.queue), [first, second])
         self.assertIsNone(player.current)
+
+    async def test_per_member_queue_limit_does_not_block_other_members(self):
+        class FakeVoice:
+            def is_connected(self):
+                return True
+
+            def is_playing(self):
+                return True
+
+            def is_paused(self):
+                return False
+
+        guild = MagicMock()
+        guild.voice_client = FakeVoice()
+        fake_bot = MagicMock()
+        fake_bot.get_guild.return_value = guild
+        player = bot.MusicPlayer(fake_bot, 654)
+
+        player.current = bot.Track(
+            "Current", "https://www.youtube.com/watch?v=current", 120, 77, "Member"
+        )
+        for index in range(4):
+            player.queue.append(
+                bot.Track(
+                    f"Queued {index}",
+                    f"https://www.youtube.com/watch?v=queued{index}",
+                    120,
+                    77,
+                    "Member",
+                )
+            )
+
+        extra_from_same_member = bot.Track(
+            "Too many", "https://www.youtube.com/watch?v=extra", 120, 77, "Member"
+        )
+        with self.assertRaisesRegex(ValueError, "at most 5"):
+            await player.enqueue(extra_from_same_member)
+
+        another_member = bot.Track(
+            "Another member", "https://www.youtube.com/watch?v=other", 120, 88, "Other"
+        )
+        await player.enqueue(another_member)
+        self.assertEqual(list(player.queue)[-1], another_member)
+
+    async def test_auto_connect_uses_configured_channel_and_keeps_self_mute_off(self):
+        guild = MagicMock()
+        guild.id = 123456
+        guild.name = "BloodMoon"
+        guild.me = MagicMock()
+        guild.voice_client = None
+
+        channel = MagicMock(spec=bot.discord.VoiceChannel)
+        channel.id = 987654
+        channel.name = "Music"
+        channel.guild = guild
+        channel.permissions_for.return_value.connect = True
+        channel.permissions_for.return_value.speak = True
+        channel.connect = AsyncMock()
+
+        with (
+            patch("bot.DISCORD_GUILD_ID", "123456"),
+            patch("bot.DISCORD_VOICE_CHANNEL_ID", "987654"),
+            patch.object(bot.BloodMoonBot, "has_active_license", return_value=True),
+        ):
+            client = bot.create_bot(["BM-TEST-KEY"])
+            client.get_guild = MagicMock(return_value=guild)
+            client.get_channel = MagicMock(return_value=channel)
+
+            connected = await client.auto_connect_configured_channel()
+
+        self.assertTrue(connected)
+        channel.connect.assert_awaited_once_with(
+            self_deaf=True,
+            self_mute=False,
+        )
 
     async def test_unplayable_queue_item_does_not_block_later_tracks(self):
         class FakeVoice:
