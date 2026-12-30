@@ -22,22 +22,31 @@ FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg")
 MAX_QUEUE_SIZE = 50
 
 YTDL_OPTIONS = {
-    "format": "bestaudio/best",
+    # Prefer an HLS audio stream where YouTube provides one. This avoids
+    # many short-lived GVS URLs that can require a per-video PO Token.
+    "format": "bestaudio[protocol^=m3u8]/bestaudio/best",
     "noplaylist": True,
     "quiet": True,
     "no_warnings": True,
     "ignoreerrors": False,
-    "socket_timeout": 20,
-    "retries": 2,
+    "socket_timeout": 15,
+    "retries": 1,
     "fragment_retries": 2,
-    "extractor_retries": 2,
-    # Prefer HLS-backed streams; current YouTube GVS formats may require
-    # per-video PO tokens that are not available on every VPS/IP.
+    "extractor_retries": 1,
     "extractor_args": {
         "youtube": {
             "player_client": ["web_safari"],
         },
     },
+}
+
+# Flat search avoids resolving media URLs for all five search results.
+# The selected track is extracted again with full playback options.
+SEARCH_OPTIONS = {
+    **YTDL_OPTIONS,
+    "extract_flat": "in_playlist",
+    "playlistend": 5,
+    "socket_timeout": 8,
 }
 
 
@@ -97,14 +106,16 @@ def search_tracks(
     if not query or len(query) > 200:
         raise ValueError("Enter a song name or a shorter link.")
 
-    with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
-        if query.lower().startswith(("http://", "https://")):
+    if query.lower().startswith(("http://", "https://")):
+        with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
             info = ydl.extract_info(validate_media_url(query), download=False)
-            return _tracks_from_search_info(info, requester_id, requester_name)
-
-        # YouTube-only search. Do not silently switch providers.
-        info = ydl.extract_info(f"ytsearch5:{query}", download=False)
         return _tracks_from_search_info(info, requester_id, requester_name)
+
+    # Search YouTube only. Flat extraction returns titles/URLs quickly;
+    # full media extraction happens only after the member selects a result.
+    with yt_dlp.YoutubeDL(SEARCH_OPTIONS) as ydl:
+        info = ydl.extract_info(f"ytsearch5:{query}", download=False)
+    return _tracks_from_search_info(info, requester_id, requester_name)
 
 
 def resolve_stream_url(webpage_url: str) -> tuple[str, dict[str, str]]:
@@ -189,6 +200,7 @@ class MusicPlayer:
         self._lock = asyncio.Lock()
         self._pending_action: str | None = None
         self._pending_previous: Track | None = None
+        self._end_pending = False
         self.last_error: str | None = None
 
     @property
@@ -201,56 +213,76 @@ class MusicPlayer:
         return guild.voice_client if guild else None
 
     async def enqueue(self, track: Track) -> int:
-        if len(self.queue) >= MAX_QUEUE_SIZE:
-            raise ValueError(f"The queue is full (maximum {MAX_QUEUE_SIZE} tracks).")
-        self.queue.append(track)
-        self.last_error = None
-        await self.start_next()
-        return len(self.queue)
+        # All member requests in a guild share this player and queue.
+        async with self._lock:
+            if len(self.queue) >= MAX_QUEUE_SIZE:
+                raise ValueError(f"The queue is full (maximum {MAX_QUEUE_SIZE} tracks).")
+            self.queue.append(track)
+            self.last_error = None
+            await self._start_next_locked()
+            return len(self.queue)
 
     async def start_next(self) -> bool:
         async with self._lock:
-            voice = self.voice_client
-            if voice is None or not voice.is_connected():
-                return False
-            if voice.is_playing() or voice.is_paused():
-                return False
+            return await self._start_next_locked()
 
-            while self.queue:
-                track = self.queue.popleft()
-                try:
-                    stream_url, http_headers = await asyncio.to_thread(
-                        resolve_stream_url, track.webpage_url
-                    )
-                    source = discord.FFmpegOpusAudio(
-                        stream_url,
-                        executable=FFMPEG_PATH,
-                        bitrate=128,
-                        before_options=build_ffmpeg_before_options(http_headers),
-                        options="-vn",
-                    )
-                    self.last_error = None
-                    self.current = track
-                    voice.play(source, after=self._after_callback)
-                    return True
-                except Exception as exc:
-                    self.last_error = (
-                        f"Audio could not start ({type(exc).__name__}). "
-                        "Try another search result or a public link from a supported provider."
-                    )
-                    logging.exception("Could not start track: %s", track.title)
-                    self.current = None
-
+    async def _start_next_locked(self) -> bool:
+        """Start the next playable queue entry while the player lock is held."""
+        if self._end_pending:
             return False
 
+        voice = self.voice_client
+        if voice is None or not voice.is_connected():
+            return False
+        if voice.is_playing() or voice.is_paused():
+            return False
+
+        while self.queue:
+            track = self.queue.popleft()
+            try:
+                # Resolve a fresh YouTube media URL only when this track is up.
+                stream_url, http_headers = await asyncio.to_thread(
+                    resolve_stream_url, track.webpage_url
+                )
+                source = discord.FFmpegOpusAudio(
+                    stream_url,
+                    executable=FFMPEG_PATH,
+                    bitrate=128,
+                    before_options=build_ffmpeg_before_options(http_headers),
+                    options="-vn -sn -dn",
+                )
+                self.current = track
+                self.last_error = None
+                voice.play(source, after=self._after_callback)
+                logging.info(
+                    "Started playback in guild %s: %s",
+                    self.guild_id,
+                    track.title,
+                )
+                return True
+            except Exception as exc:
+                self.last_error = (
+                    f"Audio could not start ({type(exc).__name__}). "
+                    "Try another YouTube search result or public YouTube link."
+                )
+                logging.exception("Could not start track: %s", track.title)
+                self.current = None
+
+        return False
+
     def _after_callback(self, error: Exception | None) -> None:
+        # discord.py calls this on its audio thread. Mark the handoff before
+        # scheduling so a simultaneous /play request cannot race queue cleanup.
+        self._end_pending = True
         try:
-            asyncio.run_coroutine_threadsafe(self._on_track_end(error), self.bot.loop)
+            asyncio.run_coroutine_threadsafe(
+                self._on_track_end(error), self.bot.loop
+            )
         except RuntimeError:
             logging.debug("Playback callback arrived while the bot was shutting down.")
 
     async def _wait_for_voice_idle(self, voice: discord.VoiceClient) -> None:
-        """Wait for discord.py's audio thread to finish its after-callback handoff."""
+        """Give discord.py's audio thread time to finish its callback handoff."""
         for _ in range(40):
             if not voice.is_playing() and not voice.is_paused():
                 return
@@ -260,81 +292,94 @@ class MusicPlayer:
         )
 
     async def _on_track_end(self, error: Exception | None) -> None:
-        # discord.py invokes the after callback from its audio thread. Let that
-        # thread finish before starting another FFmpeg source, otherwise the next
-        # track can race the old VoiceClient player and silently fail to start.
-        voice = self.voice_client
-        if voice and voice.is_connected():
-            await self._wait_for_voice_idle(voice)
+        # Completion, queue mutation and next-track startup are serialized with
+        # incoming member requests and playback controls.
+        async with self._lock:
+            voice = self.voice_client
+            if voice and voice.is_connected():
+                await self._wait_for_voice_idle(voice)
 
-        if error:
-            logging.error("Audio playback ended with an error: %s", error)
+            if error:
+                logging.error("Audio playback ended with an error: %s", error)
 
-        action = self._pending_action
-        self._pending_action = None
-        finished = self.current
+            action = self._pending_action
+            self._pending_action = None
+            finished = self.current
 
-        if action == "stop":
-            self.queue.clear()
-            self.history.clear()
-        elif action == "previous":
-            if finished:
-                self.queue.appendleft(finished)
-            if self._pending_previous:
-                self.queue.appendleft(self._pending_previous)
-        elif finished:
-            self.history.append(finished)
+            if action == "stop":
+                self.queue.clear()
+                self.history.clear()
+            elif action == "previous":
+                if finished:
+                    self.queue.appendleft(finished)
+                if self._pending_previous:
+                    self.queue.appendleft(self._pending_previous)
+            elif finished:
+                self.history.append(finished)
 
-        self._pending_previous = None
-        self.current = None
+            self._pending_previous = None
+            self.current = None
+            self._end_pending = False
 
-        if action != "stop":
-            await self.start_next()
+            if action != "stop":
+                await self._start_next_locked()
 
     async def skip(self) -> None:
-        voice = self.voice_client
-        if voice and voice.is_connected() and (voice.is_playing() or voice.is_paused()):
-            self._pending_action = "skip"
-            voice.stop()
-            return
-        await self.start_next()
+        async with self._lock:
+            voice = self.voice_client
+            if voice and voice.is_connected() and (
+                voice.is_playing() or voice.is_paused()
+            ):
+                self._pending_action = "skip"
+                voice.stop()
+                return
+            await self._start_next_locked()
 
     async def previous(self) -> None:
-        if not self.history:
-            raise ValueError("There is no previous track in the listening history.")
+        async with self._lock:
+            if not self.history:
+                raise ValueError("There is no previous track in the listening history.")
 
-        previous_track = self.history.pop()
-        voice = self.voice_client
-        if voice and voice.is_connected() and (voice.is_playing() or voice.is_paused()):
-            self._pending_previous = previous_track
-            self._pending_action = "previous"
-            voice.stop()
-            return
+            previous_track = self.history.pop()
+            voice = self.voice_client
+            if voice and voice.is_connected() and (
+                voice.is_playing() or voice.is_paused()
+            ):
+                self._pending_previous = previous_track
+                self._pending_action = "previous"
+                voice.stop()
+                return
 
-        self.queue.appendleft(previous_track)
-        await self.start_next()
+            self.queue.appendleft(previous_track)
+            await self._start_next_locked()
 
     async def stop(self) -> None:
-        self.queue.clear()
-        voice = self.voice_client
-        if voice and voice.is_connected() and (voice.is_playing() or voice.is_paused()):
-            self._pending_action = "stop"
-            voice.stop()
-            return
-        self.current = None
-        self.history.clear()
-        self._pending_action = None
-        self._pending_previous = None
+        async with self._lock:
+            self.queue.clear()
+            voice = self.voice_client
+            if voice and voice.is_connected() and (
+                voice.is_playing() or voice.is_paused()
+            ):
+                self._pending_action = "stop"
+                voice.stop()
+                return
+
+            self.current = None
+            self.history.clear()
+            self._pending_action = None
+            self._pending_previous = None
+            self._end_pending = False
 
     async def resume(self) -> str:
-        voice = self.voice_client
-        if voice and voice.is_connected() and voice.is_paused():
-            voice.resume()
-            return "Playback resumed."
-        if voice and voice.is_connected() and not voice.is_playing():
-            started = await self.start_next()
-            if started:
-                return "Started the next queued track."
+        async with self._lock:
+            voice = self.voice_client
+            if voice and voice.is_connected() and voice.is_paused():
+                voice.resume()
+                return "Playback resumed."
+            if voice and voice.is_connected() and not voice.is_playing():
+                started = await self._start_next_locked()
+                if started:
+                    return "Started the next queued track."
         return "Nothing is paused and there are no queued tracks."
 
 
