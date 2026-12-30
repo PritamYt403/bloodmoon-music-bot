@@ -136,3 +136,11 @@ class LicenseStore:
                 (str(discord_user_id),),
             ).fetchone()
         return row is not None
+
+    def has_any_active_license(self) -> bool:
+        """Return whether a server owner/admin has activated the configured bot key."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM activated_licenses LIMIT 1"
+            ).fetchone()
+        return row is not None
