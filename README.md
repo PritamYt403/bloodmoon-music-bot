@@ -76,6 +76,8 @@ Save in nano with **Ctrl+O**, Enter, then **Ctrl+X**.
 
 The bot license must first be activated by a server Administrator using `/license activate` in that same Discord server. After activation, a service restart will auto-connect to the configured channel.
 
+**Existing installation note:** the installer preserves the existing SQLite database. When upgrading from a version that stored license activation only by Discord user, the database is migrated automatically; the same Administrator who originally activated the configured key must run `/license activate` once after updating to bind that existing key to this server. No new key is required when the configured key and activating Administrator are unchanged.
+
 ### 3. Restart and verify
 
 ~~~bash
