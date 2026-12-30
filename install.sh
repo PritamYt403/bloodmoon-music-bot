@@ -24,7 +24,8 @@ apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
   ca-certificates curl ffmpeg git python3 python3-venv python3-pip rsync
 
-if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q 'libopus'; then
+FFMPEG_ENCODERS="$(ffmpeg -hide_banner -encoders 2>/dev/null || true)"
+if ! printf '%s\n' "$FFMPEG_ENCODERS" | grep -E '^[[:space:]]*[A-Z.]{6}[[:space:]]+libopus([[:space:]]|$)' >/dev/null; then
   echo "The installed FFmpeg build does not provide the required libopus encoder."
   exit 1
 fi
