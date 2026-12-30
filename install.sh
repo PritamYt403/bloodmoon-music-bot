@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+APP_DIR="/opt/bloodmoon-music-bot"
+DATA_DIR="/var/lib/bloodmoon-music"
+CONFIG_DIR="/etc/bloodmoon-music"
+ENV_FILE="$CONFIG_DIR/bot.env"
+SERVICE_NAME="bloodmoon-music"
+SERVICE_USER="bloodmoon"
+SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "Run this installer as root: sudo bash install.sh"
+  exit 1
+fi
+
+if ! command -v apt-get >/dev/null 2>&1; then
+  echo "This installer supports Ubuntu and Debian only."
+  exit 1
+fi
+
+echo "[1/7] Installing system packages..."
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y \
+  ffmpeg git python3 python3-venv python3-pip rsync
+
+echo "[2/7] Creating service account and directories..."
+if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+  useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+install -d -o "$SERVICE_USER" -g "$SERVICE_USER" "$APP_DIR" "$DATA_DIR"
+install -d -o root -g "$SERVICE_USER" -m 0750 "$CONFIG_DIR"
+
+echo "[3/7] Installing bot files..."
+if [[ "$SOURCE_DIR" != "$APP_DIR" ]]; then
+  rsync -a --delete \
+    --exclude='.git/' \
+    --exclude='.venv/' \
+    "$SOURCE_DIR/" "$APP_DIR/"
+fi
+chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
+
+echo "[4/7] Creating Python environment..."
+runuser -u "$SERVICE_USER" -- python3 -m venv "$APP_DIR/.venv"
+runuser -u "$SERVICE_USER" -- "$APP_DIR/.venv/bin/python" -m pip install --upgrade pip
+runuser -u "$SERVICE_USER" -- "$APP_DIR/.venv/bin/python" -m pip install --upgrade -r "$APP_DIR/requirements.txt"
+
+echo "[5/7] Configuring private credentials..."
+if [[ ! -f "$ENV_FILE" ]]; then
+  read -r -s -p "Enter Discord bot token: " DISCORD_TOKEN
+  printf '\n'
+  read -r -s -p "Enter license key(s), comma-separated: " LICENSE_KEYS
+  printf '\n'
+
+  if [[ -z "$DISCORD_TOKEN" || -z "$LICENSE_KEYS" ]]; then
+    echo "Both the Discord token and at least one license key are required."
+    exit 1
+  fi
+
+  umask 077
+  {
+    printf 'DISCORD_TOKEN=%s\n' "$DISCORD_TOKEN"
+    printf 'LICENSE_KEYS=%s\n' "$LICENSE_KEYS"
+    printf 'DATABASE_PATH=%s/licenses.sqlite3\n' "$DATA_DIR"
+    printf 'FFMPEG_PATH=ffmpeg\n'
+    printf 'LOG_LEVEL=INFO\n'
+  } > "$ENV_FILE"
+  unset DISCORD_TOKEN LICENSE_KEYS
+  chown root:"$SERVICE_USER" "$ENV_FILE"
+  chmod 0640 "$ENV_FILE"
+else
+  echo "Existing credentials kept. Edit $ENV_FILE to change token/license keys."
+fi
+
+echo "[6/7] Installing systemd service..."
+install -o root -g root -m 0644 \
+  "$APP_DIR/deploy/bloodmoon-music.service" \
+  "/etc/systemd/system/$SERVICE_NAME.service"
+systemctl daemon-reload
+systemctl enable "$SERVICE_NAME"
+
+echo "[7/7] Starting BloodMoon Music VIP Bot..."
+systemctl restart "$SERVICE_NAME"
+sleep 2
+systemctl --no-pager --full status "$SERVICE_NAME" || true
+
+echo
+echo "Installation finished."
+echo "Logs:   journalctl -u $SERVICE_NAME -f"
+echo "Status: systemctl status $SERVICE_NAME"
+echo "Config: nano $ENV_FILE"
+echo "Update: cd $APP_DIR && git pull && sudo bash install.sh"
