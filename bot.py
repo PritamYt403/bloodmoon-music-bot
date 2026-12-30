@@ -328,7 +328,11 @@ class BloodMoonBot(discord.Client):
 
     async def setup_hook(self) -> None:
         synced = await self.tree.sync()
-        logging.info("Synced %s global application commands.", len(synced))
+        self.add_view(MusicControls(self))
+        logging.info(
+            "Synced %s global application commands and registered persistent music controls.",
+            len(synced),
+        )
 
     async def on_ready(self) -> None:
         logging.info("%s online as %s", BOT_NAME, self.user)
@@ -336,21 +340,22 @@ class BloodMoonBot(discord.Client):
             logging.warning("FFmpeg was not found. Install FFmpeg before playing audio.")
 
     async def on_disconnect(self) -> None:
-        # A gateway outage must never leave a stale voice connection to resume later.
+        # Clear playback state before stopping sources so callbacks cannot start
+        # another queued track while the gateway is offline.
         if self.voice_clients:
             logging.warning("Discord gateway disconnected; leaving all voice channels.")
+        for player in self.players.values():
+            player.queue.clear()
+            player.history.clear()
+            player.current = None
+            player._pending_action = "stop"
+            player._pending_previous = None
         for voice in list(self.voice_clients):
             try:
                 voice.stop()
                 await voice.disconnect(force=True)
             except Exception:
                 logging.exception("Could not leave a voice channel after gateway disconnect.")
-        for player in self.players.values():
-            player.queue.clear()
-            player.history.clear()
-            player.current = None
-            player._pending_action = None
-            player._pending_previous = None
 
     async def close(self) -> None:
         for voice in list(self.voice_clients):
@@ -375,15 +380,15 @@ def make_track_embed(track: Track, playing: bool) -> discord.Embed:
 
 
 class MusicControls(discord.ui.View):
-    def __init__(self, bot: BloodMoonBot, player: MusicPlayer):
-        super().__init__(timeout=1800)
+    def __init__(self, bot: BloodMoonBot):
+        super().__init__(timeout=None)
         self.bot = bot
-        self.player = player
 
     async def _authorised(self, interaction: discord.Interaction) -> bool:
-        if interaction.guild_id != self.player.guild_id:
+        if interaction.guild_id is None:
             await interaction.response.send_message(
-                "These controls belong to a different server.", ephemeral=True
+                "Use these controls inside the server where playback was started.",
+                ephemeral=True,
             )
             return False
         if not self.bot.has_license(interaction.user.id):
@@ -409,31 +414,31 @@ class MusicControls(discord.ui.View):
         except discord.HTTPException:
             logging.exception("Could not report music-control failure.")
 
-    @discord.ui.button(label="Stop", style=discord.ButtonStyle.danger, emoji="⏹️")
+    @discord.ui.button(label="Stop", style=discord.ButtonStyle.danger, emoji="⏹️", custom_id="bloodmoon_music:stop")
     async def stop_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         if not await self._authorised(interaction):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await self.player.stop()
+        player = self.bot.player_for(interaction.guild_id)\n        await player.stop()
         await interaction.followup.send(
             "Playback stopped and queue cleared.", ephemeral=True
         )
 
-    @discord.ui.button(label="Next", style=discord.ButtonStyle.primary, emoji="⏭️")
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.primary, emoji="⏭️", custom_id="bloodmoon_music:next")
     async def next_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         if not await self._authorised(interaction):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await self.player.skip()
+        player = self.bot.player_for(interaction.guild_id)\n        await player.skip()
         await interaction.followup.send(
             "Skipped to the next track.", ephemeral=True
         )
 
-    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, emoji="⏮️")
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, emoji="⏮️", custom_id="bloodmoon_music:previous")
     async def previous_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
@@ -441,7 +446,7 @@ class MusicControls(discord.ui.View):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            await self.player.previous()
+            player = self.bot.player_for(interaction.guild_id)\n            await player.previous()
         except ValueError as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
             return
@@ -449,14 +454,14 @@ class MusicControls(discord.ui.View):
             "Playing the previous track.", ephemeral=True
         )
 
-    @discord.ui.button(label="Pause / Resume", style=discord.ButtonStyle.success, emoji="⏯️")
+    @discord.ui.button(label="Pause / Resume", style=discord.ButtonStyle.success, emoji="⏯️", custom_id="bloodmoon_music:pause_resume")
     async def pause_resume_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         if not await self._authorised(interaction):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        voice = self.player.voice_client
+        player = self.bot.player_for(interaction.guild_id)\n        voice = player.voice_client
         if voice is None or not voice.is_connected():
             message = "The bot is not connected. Run /connect first."
         elif voice.is_paused():
@@ -466,7 +471,7 @@ class MusicControls(discord.ui.View):
             voice.pause()
             message = "Playback paused."
         else:
-            message = await self.player.resume()
+            message = await player.resume()
         await interaction.followup.send(message, ephemeral=True)
 
 
@@ -639,7 +644,7 @@ class TrackSearchView(discord.ui.View):
         is_playing = self.player.current == track
         await interaction.followup.send(
             embed=make_track_embed(track, is_playing),
-            view=MusicControls(self.bot, self.player),
+            view=MusicControls(self.bot),
             ephemeral=False,
         )
 
@@ -764,7 +769,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
                 return
             await interaction.followup.send(
                 embed=make_track_embed(track, player.current == track),
-                view=MusicControls(client, player),
+                view=MusicControls(client),
                 ephemeral=True,
             )
             return
