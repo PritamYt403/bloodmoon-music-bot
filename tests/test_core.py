@@ -42,13 +42,13 @@ class CoreTests(unittest.TestCase):
                 str(Path(temp_dir) / "licenses.sqlite3"),
                 ["BM-TEST-KEY-ONE", "BM-TEST-KEY-TWO"],
             )
-            self.assertEqual(store.activate("BM-TEST-KEY-ONE", 123), "activated")
+            self.assertEqual(store.activate("BM-TEST-KEY-ONE", 123, 999), "activated")
             self.assertTrue(store.is_licensed(123))
-            self.assertEqual(store.activate("BM-TEST-KEY-ONE", 123), "already_active")
+            self.assertEqual(store.activate("BM-TEST-KEY-ONE", 123, 999), "already_active")
             with self.assertRaises(LicenseError):
-                store.activate("BM-TEST-KEY-ONE", 456)
+                store.activate("BM-TEST-KEY-ONE", 456, 999)
             with self.assertRaises(LicenseError):
-                store.activate("BM-TEST-KEY-TWO", 123)
+                store.activate("BM-TEST-KEY-TWO", 123, 999)
             self.assertFalse(store.is_licensed(456))
 
     def test_admin_activated_license_enables_shared_member_access(self):
@@ -57,11 +57,26 @@ class CoreTests(unittest.TestCase):
                 str(Path(temp_dir) / "licenses.sqlite3"),
                 ["BM-SERVER-KEY"],
             )
-            self.assertFalse(store.has_any_active_license())
-            store.activate("BM-SERVER-KEY", 123)
-            self.assertTrue(store.has_any_active_license())
+            self.assertFalse(store.has_active_license(456))
+            store.activate("BM-SERVER-KEY", 123, 456)
+            self.assertTrue(store.has_active_license(456))
+            self.assertFalse(store.has_active_license(789))
             self.assertTrue(store.is_licensed(123))
             self.assertFalse(store.is_licensed(456))
+            with self.assertRaises(LicenseError):
+                store.activate("BM-SERVER-KEY", 999, 789)
+
+    def test_failed_license_attempts_lock_for_one_hour(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = LicenseStore(
+                str(Path(temp_dir) / "licenses.sqlite3"),
+                ["BM-REAL-KEY"],
+            )
+            for _ in range(store.MAX_FAILED_ATTEMPTS):
+                with self.assertRaises(LicenseError):
+                    store.activate("BM-WRONG-KEY", 123, 456)
+            with self.assertRaisesRegex(LicenseError, "locked for one hour|Try again"):
+                store.activate("BM-REAL-KEY", 123, 456)
 
     def test_unknown_license_rejected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -70,7 +85,7 @@ class CoreTests(unittest.TestCase):
                 ["BM-REAL-KEY"],
             )
             with self.assertRaises(LicenseError):
-                store.activate("BM-WRONG-KEY", 123)
+                store.activate("BM-WRONG-KEY", 123, 456)
 
 
 if __name__ == "__main__":
