@@ -660,30 +660,51 @@ class TrackSearchView(discord.ui.View):
         )
 
 
-def main() -> None:
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+
+class LicenseActivationModal(discord.ui.Modal, title="BloodMoon License Activation"):
+    license_key = discord.ui.TextInput(
+        label="Private license key",
+        placeholder="Enter your BloodMoon license key",
+        required=True,
+        min_length=1,
+        max_length=128,
+        style=discord.TextStyle.short,
     )
-    token = os.getenv("DISCORD_TOKEN", "").strip()
-    license_keys = [
-        item.strip()
-        for item in os.getenv("LICENSE_KEYS", "").split(",")
-        if item.strip()
-    ]
 
-    if not token:
-        raise SystemExit("Missing DISCORD_TOKEN environment variable.")
-    if not license_keys:
-        raise SystemExit("Missing LICENSE_KEYS environment variable. Add at least one private key.")
-    if not shutil.which(FFMPEG_PATH):
-        logging.warning("FFmpeg was not found. Install it before using music playback.")
+    def __init__(self, client: BloodMoonBot):
+        super().__init__(timeout=180)
+        self.client = client
 
-    client = BloodMoonBot(license_keys)
-    client.run(token)
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        try:
+            result = self.client.licenses.activate(
+                str(self.license_key.value), interaction.user.id
+            )
+        except LicenseError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
 
+        if result == "already_active":
+            message = "Your license is already active on this Discord account."
+        else:
+            message = "License activated successfully. You can now use the music commands."
+        await interaction.response.send_message(message, ephemeral=True)
 
-bot = None
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception
+    ) -> None:
+        logging.exception(
+            "License activation modal failed.",
+            exc_info=(type(error), error, error.__traceback__),
+        )
+        message = "License activation failed unexpectedly. Please try again."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+        except discord.HTTPException:
+            logging.exception("Could not report license activation failure.")
 
 
 def create_bot(license_keys: list[str]) -> BloodMoonBot:
@@ -797,20 +818,18 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         description="Activate your BloodMoon Music VIP license.",
     )
 
-    @license_group.command(name="activate", description="Activate your personal license key.")
-    @app_commands.describe(key="Your private license key")
-    async def activate(interaction: discord.Interaction, key: str) -> None:
-        try:
-            result = client.licenses.activate(key, interaction.user.id)
-        except LicenseError as exc:
-            await interaction.response.send_message(str(exc), ephemeral=True)
+    @license_group.command(
+        name="activate",
+        description="Open the private license activation form.",
+    )
+    async def activate(interaction: discord.Interaction) -> None:
+        if client.has_license(interaction.user.id):
+            await interaction.response.send_message(
+                "Your license is already active on this Discord account.",
+                ephemeral=True,
+            )
             return
-
-        if result == "already_active":
-            message = "Your license is already active on this Discord account."
-        else:
-            message = "License activated successfully. You can now use the music commands."
-        await interaction.response.send_message(message, ephemeral=True)
+        await interaction.response.send_modal(LicenseActivationModal(client))
 
     client.tree.add_command(license_group)
 
