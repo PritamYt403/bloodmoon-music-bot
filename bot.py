@@ -64,6 +64,14 @@ def _normalise_track(entry: dict, requester_id: int, requester_name: str) -> Tra
         return None
     webpage_url = entry.get("webpage_url") or entry.get("original_url")
     if not webpage_url:
+        # Flat YouTube search entries can expose only the video ID.
+        video_id = str(entry.get("id") or "").strip()
+        raw_url = str(entry.get("url") or "").strip()
+        if raw_url.startswith(("https://", "http://")):
+            webpage_url = raw_url
+        elif video_id:
+            webpage_url = f"https://www.youtube.com/watch?v={video_id}"
+    if not webpage_url:
         return None
     title = str(entry.get("title") or "Unknown track").strip()[:180]
     raw_duration = entry.get("duration")
