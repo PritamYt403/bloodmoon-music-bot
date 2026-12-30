@@ -13,6 +13,7 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/bloodmoon-music-bot/.venv/bin/python /opt/bloodmoon-music-bot/bot.py
 Restart=on-failure
 RestartSec=5
+KillSignal=SIGINT
 TimeoutStopSec=30
 UMask=0077
 NoNewPrivileges=true
