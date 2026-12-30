@@ -172,6 +172,39 @@ class MusicPlayerQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(player.history), [finished])
         self.assertEqual(len(voice.played), 1)
 
+    async def test_member_requests_join_one_shared_guild_queue_in_order(self):
+        class FakeVoice:
+            def is_connected(self):
+                return True
+
+            def is_playing(self):
+                return True
+
+            def is_paused(self):
+                return False
+
+        voice = FakeVoice()
+        guild = MagicMock()
+        guild.voice_client = voice
+        fake_bot = MagicMock()
+        fake_bot.get_guild.return_value = guild
+        player = bot.MusicPlayer(fake_bot, 789)
+
+        first = bot.Track(
+            "First member request", "https://www.youtube.com/watch?v=first", 100, 11, "Member A"
+        )
+        second = bot.Track(
+            "Second member request", "https://www.youtube.com/watch?v=second", 110, 22, "Member B"
+        )
+
+        await __import__("asyncio").gather(
+            player.enqueue(first),
+            player.enqueue(second),
+        )
+
+        self.assertEqual(list(player.queue), [first, second])
+        self.assertIsNone(player.current)
+
     async def test_unplayable_queue_item_does_not_block_later_tracks(self):
         class FakeVoice:
             def __init__(self):
@@ -217,6 +250,32 @@ class MusicPlayerQueueTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CommandRegistrationTests(unittest.TestCase):
+    def test_member_commands_are_global_and_not_admin_restricted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "licenses.sqlite3"
+            with patch("bot.DATABASE_PATH", str(database_path)):
+                client = bot.create_bot(["BM-TEST-KEY"])
+                for name in ("play", "queue", "nowplaying", "pause", "resume", "skip", "previous", "stop"):
+                    command = client.tree.get_command(name)
+                    self.assertIsNotNone(command, f"Missing /{name}")
+                    self.assertIsNone(
+                        command.default_permissions,
+                        f"/{name} should remain visible to all members.",
+                    )
+
+    def test_setup_commands_are_visible_but_runtime_admin_checked(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "licenses.sqlite3"
+            with patch("bot.DATABASE_PATH", str(database_path)):
+                client = bot.create_bot(["BM-TEST-KEY"])
+                connect = client.tree.get_command("connect")
+                license_group = client.tree.get_command("license")
+                activate = license_group.get_command("activate")
+                self.assertIsNone(connect.default_permissions)
+                self.assertIsNone(activate.default_permissions)
+                self.assertTrue(connect.checks)
+                self.assertTrue(activate.checks)
+
     def test_license_key_is_not_a_slash_command_argument(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "licenses.sqlite3"
