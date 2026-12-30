@@ -421,7 +421,8 @@ class MusicControls(discord.ui.View):
         if not await self._authorised(interaction):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        player = self.bot.player_for(interaction.guild_id)\n        await player.stop()
+        player = self.bot.player_for(interaction.guild_id)
+        await player.stop()
         await interaction.followup.send(
             "Playback stopped and queue cleared.", ephemeral=True
         )
@@ -433,7 +434,8 @@ class MusicControls(discord.ui.View):
         if not await self._authorised(interaction):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        player = self.bot.player_for(interaction.guild_id)\n        await player.skip()
+        player = self.bot.player_for(interaction.guild_id)
+        await player.skip()
         await interaction.followup.send(
             "Skipped to the next track.", ephemeral=True
         )
@@ -446,7 +448,8 @@ class MusicControls(discord.ui.View):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            player = self.bot.player_for(interaction.guild_id)\n            await player.previous()
+            player = self.bot.player_for(interaction.guild_id)
+            await player.previous()
         except ValueError as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
             return
@@ -461,7 +464,8 @@ class MusicControls(discord.ui.View):
         if not await self._authorised(interaction):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        player = self.bot.player_for(interaction.guild_id)\n        voice = player.voice_client
+        player = self.bot.player_for(interaction.guild_id)
+        voice = player.voice_client
         if voice is None or not voice.is_connected():
             message = "The bot is not connected. Run /connect first."
         elif voice.is_paused():
