@@ -267,9 +267,9 @@ class MusicPlayer:
                     self.current = track
                     voice.play(source, after=self._after_callback)
                     return True
-                except Exception:
+                except Exception as exc:
                     self.last_error = (
-                        f"Audio could not start ({type(__import__('sys').exc_info()[1]).__name__}). "
+                        f"Audio could not start ({type(exc).__name__}). "
                         "Try another search result or a public link from a supported provider."
                     )
                     logging.exception("Could not start track: %s", track.title)
