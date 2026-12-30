@@ -64,21 +64,9 @@ def _normalise_track(entry: dict, requester_id: int, requester_name: str) -> Tra
     )
 
 
-def search_tracks(
-    query: str, requester_id: int, requester_name: str
+def _tracks_from_search_info(
+    info: dict | None, requester_id: int, requester_name: str
 ) -> list[Track]:
-    query = query.strip()
-    if not query or len(query) > 200:
-        raise ValueError("Enter a song name or a shorter link.")
-
-    if query.lower().startswith(("http://", "https://")):
-        search_target = validate_media_url(query)
-    else:
-        search_target = f"ytsearch5:{query}"
-
-    with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
-        info = ydl.extract_info(search_target, download=False)
-
     if not info:
         return []
     entries = info.get("entries")
@@ -93,6 +81,51 @@ def search_tracks(
         if len(tracks) >= 5:
             break
     return tracks
+
+
+def search_tracks(
+    query: str, requester_id: int, requester_name: str
+) -> list[Track]:
+    query = query.strip()
+    if not query or len(query) > 200:
+        raise ValueError("Enter a song name or a shorter link.")
+
+    with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
+        if query.lower().startswith(("http://", "https://")):
+            info = ydl.extract_info(validate_media_url(query), download=False)
+            return _tracks_from_search_info(info, requester_id, requester_name)
+
+        # Try YouTube first. If it refuses the search or returns no results,
+        # try SoundCloud's public search instead. This does not bypass provider
+        # access controls; it simply searches a separate supported provider.
+        youtube_error: yt_dlp.utils.DownloadError | None = None
+        try:
+            info = ydl.extract_info(f"ytsearch5:{query}", download=False)
+            tracks = _tracks_from_search_info(info, requester_id, requester_name)
+            if tracks:
+                return tracks
+        except yt_dlp.utils.DownloadError as exc:
+            youtube_error = exc
+
+        try:
+            info = ydl.extract_info(f"scsearch5:{query}", download=False)
+            tracks = _tracks_from_search_info(info, requester_id, requester_name)
+            if tracks:
+                return tracks
+        except yt_dlp.utils.DownloadError as soundcloud_error:
+            if youtube_error:
+                logging.warning(
+                    "YouTube search was unavailable (%s); SoundCloud search also failed (%s).",
+                    str(youtube_error)[:200],
+                    str(soundcloud_error)[:200],
+                )
+                raise yt_dlp.utils.DownloadError(
+                    "YouTube search is currently unavailable and SoundCloud search also failed. "
+                    "Try again later or provide a public SoundCloud link."
+                ) from soundcloud_error
+            raise
+
+    return []
 
 
 def resolve_stream_url(webpage_url: str) -> tuple[str, dict[str, str]]:
