@@ -105,6 +105,18 @@ class StreamResolutionTests(unittest.TestCase):
 
 
 class SearchTests(unittest.TestCase):
+    def test_flat_search_result_without_webpage_url_uses_video_id(self):
+        tracks = bot._tracks_from_search_info(
+            {"entries": [{"id": "abcdefghijk", "title": "Flat result"}]},
+            123,
+            "Tester",
+        )
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(
+            tracks[0].webpage_url,
+            "https://www.youtube.com/watch?v=abcdefghijk",
+        )
+
     @patch("bot.yt_dlp.YoutubeDL")
     def test_song_search_uses_youtube_only(self, youtube_dl_class):
         youtube_dl = MagicMock()
