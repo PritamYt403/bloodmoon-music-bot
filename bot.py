@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import shutil
 from collections import deque
 from dataclasses import dataclass
@@ -94,7 +95,7 @@ def search_tracks(
     return tracks
 
 
-def resolve_stream_url(webpage_url: str) -> str:
+def resolve_stream_url(webpage_url: str) -> tuple[str, dict[str, str]]:
     with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
         info = ydl.extract_info(webpage_url, download=False)
 
@@ -124,7 +125,32 @@ def resolve_stream_url(webpage_url: str) -> str:
 
     if not stream_url:
         raise RuntimeError("No playable audio stream was found.")
-    return str(stream_url)
+
+    selected_format = next(
+        (
+            item
+            for item in info.get("formats", [])
+            if item.get("url") == stream_url
+        ),
+        None,
+    )
+    http_headers = dict(info.get("http_headers") or {})
+    if selected_format:
+        http_headers.update(selected_format.get("http_headers") or {})
+
+    safe_headers: dict[str, str] = {}
+    for name, value in http_headers.items():
+        header_name = str(name)
+        header_value = str(value)
+        if (
+            header_name
+            and value is not None
+            and not any(char in header_name for char in "\r\n")
+            and not any(char in header_value for char in "\r\n")
+        ):
+            safe_headers[header_name] = header_value
+
+    return str(stream_url), safe_headers
 
 
 class MusicPlayer:
@@ -137,6 +163,7 @@ class MusicPlayer:
         self._lock = asyncio.Lock()
         self._pending_action: str | None = None
         self._pending_previous: Track | None = None
+        self.last_error: str | None = None
 
     @property
     def guild(self) -> discord.Guild | None:
@@ -151,6 +178,7 @@ class MusicPlayer:
         if len(self.queue) >= MAX_QUEUE_SIZE:
             raise ValueError(f"The queue is full (maximum {MAX_QUEUE_SIZE} tracks).")
         self.queue.append(track)
+        self.last_error = None
         await self.start_next()
         return len(self.queue)
 
@@ -165,22 +193,34 @@ class MusicPlayer:
             while self.queue:
                 track = self.queue.popleft()
                 try:
-                    stream_url = await asyncio.to_thread(
+                    stream_url, http_headers = await asyncio.to_thread(
                         resolve_stream_url, track.webpage_url
                     )
+                    header_block = "".join(
+                        f"{name}: {value}\r\n"
+                        for name, value in http_headers.items()
+                    )
+                    before_options = (
+                        "-nostdin -reconnect 1 -reconnect_streamed 1 "
+                        "-reconnect_delay_max 5"
+                    )
+                    if header_block:
+                        before_options += f" -headers {shlex.quote(header_block)}"
+
                     source = discord.FFmpegPCMAudio(
                         stream_url,
                         executable=FFMPEG_PATH,
-                        before_options=(
-                            "-nostdin -reconnect 1 -reconnect_streamed 1 "
-                            "-reconnect_delay_max 5"
-                        ),
+                        before_options=before_options,
                         options="-vn",
                     )
                     self.current = track
                     voice.play(source, after=self._after_callback)
                     return True
                 except Exception:
+                    self.last_error = (
+                        "The audio stream could not be opened. Try the track again "
+                        "or choose another search result."
+                    )
                     logging.exception("Could not start track: %s", track.title)
                     self.current = None
 
@@ -375,7 +415,7 @@ class MusicControls(discord.ui.View):
 
 class VoiceChannelSelect(discord.ui.Select):
     def __init__(self, parent: "VoiceChannelPicker", channels: list[discord.VoiceChannel]):
-        self.parent = parent
+        self.picker = parent
         options = [
             discord.SelectOption(
                 label=channel.name[:100],
@@ -392,7 +432,7 @@ class VoiceChannelSelect(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await self.parent.connect_selected(interaction, self.values[0])
+        await self.picker.connect_selected(interaction, self.values[0])
 
 
 class VoiceChannelPicker(discord.ui.View):
@@ -471,7 +511,7 @@ class TrackSelect(discord.ui.Select):
         parent: "TrackSearchView",
         tracks: list[Track],
     ):
-        self.parent = parent
+        self.picker = parent
         options = [
             discord.SelectOption(
                 label=track.title[:100] or "Unknown track",
@@ -488,7 +528,7 @@ class TrackSelect(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await self.parent.add_selected(interaction, int(self.values[0]))
+        await self.picker.add_selected(interaction, int(self.values[0]))
 
 
 class TrackSearchView(discord.ui.View):
@@ -530,6 +570,12 @@ class TrackSearchView(discord.ui.View):
             await self.player.enqueue(track)
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+
+        if self.player.last_error and self.player.current != track:
+            await interaction.response.send_message(
+                self.player.last_error, ephemeral=True
+            )
             return
 
         is_playing = self.player.current == track
@@ -597,7 +643,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
 
         view = VoiceChannelPicker(client, interaction.user.id, channels)
         await interaction.response.send_message(
-            "Select the voice channel to connect to:",
+            "Select the voice channel to connect to:\n\n**Made by PritamGaming**",
             view=view,
             ephemeral=True,
         )
@@ -652,6 +698,11 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
             except ValueError as exc:
                 await interaction.followup.send(str(exc), ephemeral=True)
                 return
+            if player.last_error and player.current != track:
+                await interaction.followup.send(
+                    player.last_error, ephemeral=True
+                )
+                return
             await interaction.followup.send(
                 embed=make_track_embed(track, player.current == track),
                 view=MusicControls(client, player),
@@ -661,7 +712,7 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
 
         view = TrackSearchView(client, player, interaction.user.id, tracks)
         await interaction.followup.send(
-            "Choose the correct result from the list:",
+            "Choose the correct result from the list:\n\n**Made by PritamGaming**",
             view=view,
             ephemeral=True,
         )
