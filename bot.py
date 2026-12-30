@@ -269,8 +269,8 @@ class MusicPlayer:
                     return True
                 except Exception:
                     self.last_error = (
-                        "The audio stream could not be opened. Try the track again "
-                        "or choose another search result."
+                        f"Audio could not start ({type(__import__('sys').exc_info()[1]).__name__}). "
+                        "Try another search result or a public link from a supported provider."
                     )
                     logging.exception("Could not start track: %s", track.title)
                     self.current = None
