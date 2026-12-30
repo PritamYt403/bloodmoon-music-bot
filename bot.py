@@ -401,6 +401,10 @@ class BloodMoonBot(discord.Client):
     def has_license(self, user_id: int) -> bool:
         return self.licenses.is_licensed(user_id)
 
+    def has_active_license(self) -> bool:
+        # One admin activates the bot license; all server members can then play.
+        return self.licenses.has_any_active_license()
+
     async def setup_hook(self) -> None:
         synced = await self.tree.sync()
         self.add_view(MusicControls(self))
@@ -466,11 +470,14 @@ class MusicControls(discord.ui.View):
                 ephemeral=True,
             )
             return False
-        if not self.bot.has_license(interaction.user.id):
+        if not self.bot.has_active_license():
             await interaction.response.send_message(
-                "Activate your license with /license activate first.", ephemeral=True
+                "Ask a server administrator to activate the music bot license first.",
+                ephemeral=True,
             )
             return False
+        # Playback controls are shared by all members after the bot license
+        # has been activated by a server administrator.
         return True
 
     async def on_error(
@@ -593,19 +600,29 @@ class VoiceChannelPicker(discord.ui.View):
     ) -> None:
         if interaction.user.id != self.requester_id:
             await interaction.response.send_message(
-                "Only the person who opened this selector can use it.", ephemeral=True
+                "Only the administrator who opened this selector can use it.",
+                ephemeral=True,
             )
             return
-        if not self.bot.has_license(interaction.user.id):
+        if not interaction.user.guild_permissions.administrator:
             await interaction.response.send_message(
-                "Activate your license with /license activate first.", ephemeral=True
+                "Only server administrators can connect the music bot.",
+                ephemeral=True,
             )
             return
+        if not self.bot.has_active_license():
+            await interaction.response.send_message(
+                "A server administrator must activate the bot license first.",
+                ephemeral=True,
+            )
+            return
+
         guild = interaction.guild
         channel = guild.get_channel(int(channel_id)) if guild else None
         if not isinstance(channel, discord.VoiceChannel):
             await interaction.response.send_message(
-                "That voice channel is no longer available.", ephemeral=True
+                "That voice channel is no longer available.",
+                ephemeral=True,
             )
             return
 
@@ -628,14 +645,18 @@ class VoiceChannelPicker(discord.ui.View):
                     )
                     return
                 await voice.move_to(channel)
+                # Self-deaf does not mute outgoing audio; ensure self-mute is false.
+                await guild.change_voice_state(
+                    channel=channel, self_mute=False, self_deaf=True
+                )
             else:
-                await channel.connect(self_deaf=True)
+                await channel.connect(self_deaf=True, self_mute=False)
             await interaction.followup.send(
                 f"Connected to **{channel.name}**.", ephemeral=True
             )
         except discord.Forbidden:
             await interaction.followup.send(
-                "Discord denied the voice connection. Check the bot's channel permissions.",
+                "Discord denied the voice connection. Check Connect and Speak permissions.",
                 ephemeral=True,
             )
         except (discord.ClientException, asyncio.TimeoutError, OSError):
@@ -695,14 +716,16 @@ class TrackSearchView(discord.ui.View):
                 "Only the person who searched can choose a result.", ephemeral=True
             )
             return
-        if not self.bot.has_license(interaction.user.id):
+        if not self.bot.has_active_license():
             await interaction.response.send_message(
-                "Activate your license with /license activate first.", ephemeral=True
+                "Ask a server administrator to activate the music bot license first.",
+                ephemeral=True,
             )
             return
         if not self.player.voice_client or not self.player.voice_client.is_connected():
             await interaction.response.send_message(
-                "Connect the bot to a voice channel first using /connect.", ephemeral=True
+                "The bot is not connected. Ask an administrator to run /connect first.",
+                ephemeral=True,
             )
             return
 
@@ -714,18 +737,18 @@ class TrackSearchView(discord.ui.View):
             await interaction.followup.send(str(exc), ephemeral=True)
             return
 
-        if self.player.last_error and self.player.current != track:
-            await interaction.followup.send(
-                self.player.last_error, ephemeral=True
-            )
-            return
-
         is_playing = self.player.current == track
+        position = 0 if is_playing else list(self.player.queue).index(track) + 1
         await interaction.followup.send(
             embed=make_track_embed(track, is_playing),
             view=MusicControls(self.bot),
             ephemeral=False,
         )
+        if not is_playing:
+            await interaction.followup.send(
+                f"Added to this server's shared queue at position {position}.",
+                ephemeral=True,
+            )
 
 
 
@@ -778,17 +801,28 @@ class LicenseActivationModal(discord.ui.Modal, title="BloodMoon License Activati
 def create_bot(license_keys: list[str]) -> BloodMoonBot:
     client = BloodMoonBot(license_keys)
 
-    @client.tree.command(name="connect", description="Choose a voice channel for the music bot.")
+    # Commands are globally synced and visible to all members.
+    # Runtime checks below restrict administrative commands without hiding
+    # them from the Discord command picker.
+    @client.tree.command(
+        name="connect",
+        description="Administrator: connect the music bot to a voice channel.",
+    )
     @app_commands.guild_only()
+    @app_commands.checks.has_permissions(administrator=True)
     async def connect(interaction: discord.Interaction) -> None:
-        if not client.has_license(interaction.user.id):
+        if not client.has_active_license():
             await interaction.response.send_message(
-                "Activate your license with /license activate first.", ephemeral=True
+                "Activate the bot license with /license activate first.",
+                ephemeral=True,
             )
             return
+
         guild = interaction.guild
         if guild is None:
-            await interaction.response.send_message("Use this command in a server.", ephemeral=True)
+            await interaction.response.send_message(
+                "Use this command inside a server.", ephemeral=True
+            )
             return
         member = guild.me
         channels = [
@@ -807,24 +841,36 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
 
         view = VoiceChannelPicker(client, interaction.user.id, channels)
         await interaction.response.send_message(
-            "Select the voice channel to connect to:\n\n**Made by PritamGaming**",
+            "Select the voice channel for BloodMoon Music:\n\n**Made by PritamGaming**",
             view=view,
             ephemeral=True,
         )
 
-    @client.tree.command(name="play", description="Search for a song or play a public YouTube link.")
-    @app_commands.describe(query="Song name or a YouTube link")
+    @client.tree.command(
+        name="play",
+        description="Search YouTube for a song or add a YouTube link to the shared queue.",
+    )
+    @app_commands.describe(
+        song_or_url="Song name to search on YouTube, or a public YouTube link"
+    )
     @app_commands.guild_only()
-    async def play(interaction: discord.Interaction, query: str) -> None:
-        if not client.has_license(interaction.user.id):
+    async def play(interaction: discord.Interaction, song_or_url: str) -> None:
+        guild = interaction.guild
+        if guild is None:
             await interaction.response.send_message(
-                "Activate your license with /license activate first.", ephemeral=True
+                "Use this command inside a server.", ephemeral=True
             )
             return
-        guild = interaction.guild
-        if guild is None or guild.voice_client is None or not guild.voice_client.is_connected():
+        if not client.has_active_license():
             await interaction.response.send_message(
-                "Connect the bot first using /connect.", ephemeral=True
+                "Ask a server administrator to run /license activate first.",
+                ephemeral=True,
+            )
+            return
+        if guild.voice_client is None or not guild.voice_client.is_connected():
+            await interaction.response.send_message(
+                "The bot is not connected. Ask an administrator to run /connect first.",
+                ephemeral=True,
             )
             return
 
@@ -832,70 +878,134 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
         try:
             tracks = await asyncio.to_thread(
                 search_tracks,
-                query,
+                song_or_url,
                 interaction.user.id,
                 interaction.user.display_name,
             )
         except (ValueError, yt_dlp.utils.DownloadError) as exc:
-            await interaction.followup.send(f"Search failed: {str(exc)[:300]}", ephemeral=True)
+            await interaction.followup.send(
+                f"Search failed: {str(exc)[:250]}", ephemeral=True
+            )
             return
         except Exception:
-            logging.exception("Unexpected song search error.")
+            logging.exception("Unexpected YouTube search error.")
             await interaction.followup.send(
-                "Something went wrong while searching. Please try another query.",
+                "YouTube search failed unexpectedly. Please try again.",
                 ephemeral=True,
             )
             return
 
         if not tracks:
             await interaction.followup.send(
-                "No matching tracks were found. Try a different song name or supported link.",
+                "No YouTube results found. Try another song name or public link.",
                 ephemeral=True,
             )
             return
 
         player = client.player_for(guild.id)
-        if query.strip().lower().startswith(("http://", "https://")):
+        if song_or_url.strip().lower().startswith(("http://", "https://")):
             track = tracks[0]
             try:
                 await player.enqueue(track)
             except ValueError as exc:
                 await interaction.followup.send(str(exc), ephemeral=True)
                 return
-            if player.last_error and player.current != track:
-                await interaction.followup.send(
-                    player.last_error, ephemeral=True
-                )
-                return
+            is_playing = player.current == track
+            position = 0 if is_playing else list(player.queue).index(track) + 1
             await interaction.followup.send(
-                embed=make_track_embed(track, player.current == track),
+                embed=make_track_embed(track, is_playing),
                 view=MusicControls(client),
-                ephemeral=True,
+                ephemeral=False,
             )
+            if not is_playing:
+                await interaction.followup.send(
+                    f"Added to this server's shared queue at position {position}.",
+                    ephemeral=True,
+                )
             return
 
         view = TrackSearchView(client, player, interaction.user.id, tracks)
         await interaction.followup.send(
-            "Choose the correct result from the list:\n\n**Made by PritamGaming**",
+            "Choose the exact YouTube result you want to hear:",
             view=view,
             ephemeral=True,
         )
 
+    @client.tree.command(
+        name="queue",
+        description="Show this server's shared music queue.",
+    )
+    @app_commands.guild_only()
+    async def queue_command(interaction: discord.Interaction) -> None:
+        player = client.player_for(interaction.guild_id)
+        lines = []
+        if player.current:
+            lines.append(
+                f"Now playing: [{discord.utils.escape_markdown(player.current.title)}]"
+                f"({player.current.webpage_url})"
+            )
+        else:
+            lines.append("Now playing: Nothing")
+        queued = list(player.queue)
+        if queued:
+            lines.append("")
+            lines.append("Up next:")
+            for index, track in enumerate(queued[:10], start=1):
+                lines.append(
+                    f"{index}. [{discord.utils.escape_markdown(track.title)}]"
+                    f"({track.webpage_url}) — {format_duration(track.duration)}"
+                )
+            if len(queued) > 10:
+                lines.append(f"...and {len(queued) - 10} more track(s).")
+        else:
+            lines.append("\nThe queue is empty.")
+        embed = discord.Embed(
+            title="BloodMoon Music • Shared Queue",
+            description="\n".join(lines),
+            color=discord.Color.from_rgb(132, 83, 255),
+        )
+        embed.set_footer(text=f"{len(queued)} track(s) waiting • {FOOTER}")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @client.tree.command(
+        name="nowplaying",
+        description="Show the song currently playing in this server.",
+    )
+    @app_commands.guild_only()
+    async def nowplaying(interaction: discord.Interaction) -> None:
+        player = client.player_for(interaction.guild_id)
+        if not player.current:
+            await interaction.response.send_message(
+                "Nothing is playing right now.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            embed=make_track_embed(player.current, True), ephemeral=True
+        )
+
     license_group = app_commands.Group(
         name="license",
-        description="Activate your BloodMoon Music VIP license.",
+        description="Administrator license setup.",
     )
 
     @license_group.command(
         name="activate",
-        description="Open the private license activation form.",
+        description="Administrator: activate the private BloodMoon bot key.",
     )
+    @app_commands.guild_only()
+    @app_commands.checks.has_permissions(administrator=True)
     async def activate(interaction: discord.Interaction) -> None:
-        if client.has_license(interaction.user.id):
-            await interaction.response.send_message(
-                "Your license is already active on this Discord account.",
-                ephemeral=True,
-            )
+        if client.has_active_license():
+            if client.has_license(interaction.user.id):
+                await interaction.response.send_message(
+                    "The bot license is already activated by this administrator.",
+                    ephemeral=True,
+                )
+            else:
+                await interaction.response.send_message(
+                    "The bot license is already active. All members can now use /play.",
+                    ephemeral=True,
+                )
             return
         await interaction.response.send_modal(LicenseActivationModal(client))
 
@@ -911,7 +1021,12 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
             original,
             exc_info=(type(original), original, original.__traceback__),
         )
-        message = "The command failed unexpectedly. Please try again."
+        if isinstance(original, app_commands.MissingPermissions):
+            message = "Only server administrators can use this command."
+        elif isinstance(original, app_commands.NoPrivateMessage):
+            message = "Use this command inside a server."
+        else:
+            message = "The command failed unexpectedly. Please try again."
         try:
             if interaction.response.is_done():
                 await interaction.followup.send(message, ephemeral=True)
