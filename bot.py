@@ -27,7 +27,7 @@ MAX_TRACKS_PER_MEMBER = 5
 YTDL_OPTIONS = {
     # Prefer an HLS audio stream where YouTube provides one. This avoids
     # many short-lived GVS URLs that can require a per-video PO Token.
-    "format": "bestaudio[protocol^=m3u8]/bestaudio/best",
+    "format": "bestaudio/best",
     "noplaylist": True,
     "quiet": True,
     "no_warnings": True,
@@ -36,11 +36,6 @@ YTDL_OPTIONS = {
     "retries": 1,
     "fragment_retries": 2,
     "extractor_retries": 1,
-    "extractor_args": {
-        "youtube": {
-            "player_client": ["web_safari"],
-        },
-    },
 }
 
 # Flat search avoids resolving media URLs for all five search results.
