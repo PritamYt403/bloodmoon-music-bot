@@ -9,6 +9,7 @@ A licensed Discord music bot with voice-channel selection, song search, per-serv
 - `/connect` — choose a voice channel and connect.
 - `/play` — search for a song or provide a supported YouTube / YouTube Music / SoundCloud HTTPS link.
 - Search results appear in a selector so the requester can choose the correct track.
+- Song-name searches show YouTube results first and add SoundCloud alternatives when available, because a YouTube result may not have a stream accessible from the VPS.
 - Separate playback queue and listening history for each Discord server.
 - Playback controls: Stop, Next, Previous, and Start (resume).
 - Private license activation with `/license activate`.
