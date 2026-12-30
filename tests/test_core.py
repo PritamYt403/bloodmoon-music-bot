@@ -51,6 +51,18 @@ class CoreTests(unittest.TestCase):
                 store.activate("BM-TEST-KEY-TWO", 123)
             self.assertFalse(store.is_licensed(456))
 
+    def test_admin_activated_license_enables_shared_member_access(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = LicenseStore(
+                str(Path(temp_dir) / "licenses.sqlite3"),
+                ["BM-SERVER-KEY"],
+            )
+            self.assertFalse(store.has_any_active_license())
+            store.activate("BM-SERVER-KEY", 123)
+            self.assertTrue(store.has_any_active_license())
+            self.assertTrue(store.is_licensed(123))
+            self.assertFalse(store.is_licensed(456))
+
     def test_unknown_license_rejected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = LicenseStore(
