@@ -18,9 +18,11 @@ class CoreTests(unittest.TestCase):
             "https://youtu.be/example",
         )
         self.assertEqual(
-            validate_media_url("https://soundcloud.com/artist/track"),
-            "https://soundcloud.com/artist/track",
+            validate_media_url("https://music.youtube.com/watch?v=example"),
+            "https://music.youtube.com/watch?v=example",
         )
+        with self.assertRaises(ValueError):
+            validate_media_url("https://soundcloud.com/artist/track")
 
     def test_rejects_unsupported_or_unsafe_links(self):
         bad_urls = [
