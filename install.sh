@@ -24,6 +24,11 @@ apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
   ffmpeg git python3 python3-venv python3-pip rsync
 
+if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q 'libopus'; then
+  echo "The installed FFmpeg build does not provide the required libopus encoder."
+  exit 1
+fi
+
 if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)'; then
   echo "Python 3.12 or newer is required. Use Ubuntu 24.04+ or Debian 13+."
   exit 1
@@ -33,8 +38,12 @@ echo "[2/7] Creating service account and directories..."
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
   useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
 fi
-install -d -o "$SERVICE_USER" -g "$SERVICE_USER" "$APP_DIR" "$DATA_DIR"
+install -d -o root -g root -m 0755 "$APP_DIR"
+install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$DATA_DIR"
 install -d -o root -g "$SERVICE_USER" -m 0750 "$CONFIG_DIR"
+chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
+chown "root:$SERVICE_USER" "$CONFIG_DIR"
+chmod 0750 "$CONFIG_DIR"
 
 echo "[3/7] Installing bot files..."
 if [[ "$SOURCE_DIR" != "$APP_DIR" ]]; then
@@ -43,12 +52,15 @@ if [[ "$SOURCE_DIR" != "$APP_DIR" ]]; then
     --exclude='.venv/' \
     "$SOURCE_DIR/" "$APP_DIR/"
 fi
-chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
+chown -R root:root "$APP_DIR"
 
 echo "[4/7] Creating Python environment..."
+install -d -o "$SERVICE_USER" -g "$SERVICE_USER" "$APP_DIR/.venv"
+chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/.venv"
 runuser -u "$SERVICE_USER" -- python3 -m venv "$APP_DIR/.venv"
 runuser -u "$SERVICE_USER" -- "$APP_DIR/.venv/bin/python" -m pip install --upgrade pip
 runuser -u "$SERVICE_USER" -- "$APP_DIR/.venv/bin/python" -m pip install --upgrade -r "$APP_DIR/requirements.txt"
+runuser -u "$SERVICE_USER" -- "$APP_DIR/.venv/bin/python" -c 'import discord, yt_dlp; print("Python dependencies imported successfully.")'
 
 echo "[5/7] Configuring private credentials..."
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -77,7 +89,9 @@ else
   echo "Existing credentials kept. Edit $ENV_FILE to change token/license keys."
 fi
 
-echo "[6/7] Installing systemd service..."
+echo "[6/7] Locking application files and installing systemd service..."
+chown -R root:root "$APP_DIR"
+chmod -R u=rwX,go=rX "$APP_DIR"
 install -o root -g root -m 0644 \
   "$APP_DIR/deploy/bloodmoon-music.service" \
   "/etc/systemd/system/$SERVICE_NAME.service"
