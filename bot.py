@@ -213,6 +213,7 @@ class MusicPlayer:
                         before_options=before_options,
                         options="-vn",
                     )
+                    self.last_error = None
                     self.current = track
                     voice.play(source, after=self._after_callback)
                     return True
