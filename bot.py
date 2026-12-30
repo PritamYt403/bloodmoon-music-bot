@@ -983,6 +983,73 @@ def create_bot(license_keys: list[str]) -> BloodMoonBot:
             embed=make_track_embed(player.current, True), ephemeral=True
         )
 
+    @client.tree.command(
+        name="pause",
+        description="Pause the music currently playing in this server.",
+    )
+    @app_commands.guild_only()
+    async def pause_command(interaction: discord.Interaction) -> None:
+        player = client.player_for(interaction.guild_id)
+        voice = player.voice_client
+        if voice and voice.is_connected() and voice.is_playing():
+            voice.pause()
+            message = "Playback paused."
+        else:
+            message = "There is no song playing to pause."
+        await interaction.response.send_message(message, ephemeral=True)
+
+    @client.tree.command(
+        name="resume",
+        description="Resume playback or start the next queued song.",
+    )
+    @app_commands.guild_only()
+    async def resume_command(interaction: discord.Interaction) -> None:
+        player = client.player_for(interaction.guild_id)
+        message = await player.resume()
+        await interaction.response.send_message(message, ephemeral=True)
+
+    @client.tree.command(
+        name="skip",
+        description="Skip the current song and play the next queued song.",
+    )
+    @app_commands.guild_only()
+    async def skip_command(interaction: discord.Interaction) -> None:
+        player = client.player_for(interaction.guild_id)
+        await player.skip()
+        await interaction.response.send_message(
+            "Skipped. The next queued song will start automatically.",
+            ephemeral=True,
+        )
+
+    @client.tree.command(
+        name="previous",
+        description="Play the previous song from this server's history.",
+    )
+    @app_commands.guild_only()
+    async def previous_command(interaction: discord.Interaction) -> None:
+        player = client.player_for(interaction.guild_id)
+        try:
+            await player.previous()
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Playing the previous song.", ephemeral=True
+        )
+
+    @client.tree.command(
+        name="stop",
+        description="Stop playback and clear this server's shared queue.",
+    )
+    @app_commands.guild_only()
+    async def stop_command(interaction: discord.Interaction) -> None:
+        player = client.player_for(interaction.guild_id)
+        await player.stop()
+        await interaction.response.send_message(
+            "Playback stopped and the shared queue was cleared.",
+            ephemeral=True,
+        )
+
     license_group = app_commands.Group(
         name="license",
         description="Administrator license setup.",
