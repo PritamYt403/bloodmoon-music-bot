@@ -11,7 +11,9 @@ A licensed Discord music bot with voice-channel selection, song search, per-serv
 - Search results appear in a selector so the requester can choose the correct track.
 - Song-name searches use YouTube only and show up to five results.
 - Separate playback queue and listening history for each Discord server.
-- Playback controls: Stop, Next, Previous, and Start (resume).
+- Automatically starts the next queued track when the current track finishes.
+- Skips an unavailable track and continues with the next playable queue item.
+- Playback controls: Stop, Next, Previous, and Pause / Resume.
 - Private license activation with `/license activate`.
 - SQLite stores SHA-256 license hashes, not the original license keys.
 - FFmpeg receives the HTTP headers supplied by yt-dlp for the extracted stream.
@@ -22,6 +24,7 @@ A licensed Discord music bot with voice-channel selection, song search, per-serv
 - Ubuntu 24.04 or newer, or Debian 13 or newer.
 - Python 3.12 or newer.
 - FFmpeg (installed automatically by the VPS installer).
+- Deno JavaScript runtime (installed system-wide by the VPS installer for YouTube extraction).
 - A Discord application with a bot user and a private license key.
 
 ## Install on a fresh VPS
@@ -94,9 +97,11 @@ The application client ID and client secret are not required by this bot. Keep t
 
 ## Playback notes
 
-The bot re-extracts a fresh media URL immediately before playback and passes yt-dlp's HTTP headers to FFmpeg. This addresses the common case where FFmpeg receives a signed media URL without the headers expected by the source.
+The bot installs yt-dlp's EJS support and uses Deno to solve YouTube JavaScript challenges. It prefers YouTube's HLS-capable web_safari player client because some current Google Video Server formats require per-video PO Tokens and may return HTTP 403 without them. Fresh media URLs and the matching HTTP headers are passed to FFmpeg immediately before playback.
 
-Audio providers can still change their delivery systems, block particular tracks, or restrict access. A successful Discord voice connection does not guarantee that every external track is playable. If a provider rejects a track, try another YouTube search result or a different public YouTube video. The bot does not bypass provider access controls.
+When a track ends, the bot waits for discord.py's audio thread to become idle before starting the next queued track. If one queued track cannot be opened, it records the failure and tries the next item instead of abandoning the queue.
+
+YouTube can still change its delivery systems or restrict individual videos. A successful Discord voice connection does not guarantee every public track is playable. If YouTube does not provide a supported HLS audio format for a particular video, try another search result. The bot does not bypass provider access controls.
 
 ## Development and tests
 
